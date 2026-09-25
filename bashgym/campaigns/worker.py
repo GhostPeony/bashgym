@@ -166,6 +166,7 @@ class CampaignWorker:
     ):
         self.repository = repository
         self.artifact_root = artifact_root.resolve()
+        self.data_directory = data_directory.expanduser().resolve()
         self.sealer = sealer
         self.worker_id = worker_id or f"worker-{uuid4().hex}"
         self.leader_key = scheduler_lease_key(data_directory)
@@ -455,6 +456,30 @@ class CampaignWorker:
     ) -> None:
         """Commit authenticated controller state as this attempt's terminal seal."""
 
+        verified, sealed_reference = self._controller_state_receipt(attempt, manifest)
+        self.repository.settle_terminal_from_seal(
+            verified, sealed_reference, worker_id=self.worker_id, now=now
+        )
+
+    def _unstarted_cancellation_receipt(
+        self, attempt: ActionAttempt
+    ) -> tuple[SealedActionResult, str]:
+        manifest = self.remote_output_sealer.controller_state_manifest(
+            attempt,
+            compute_profile_id="unassigned",
+            outcome="cancelled",
+            reason="campaign_cancelled_before_launch",
+            output_path="cancellation.json",
+            schema_name="campaign_unlaunched_cancellation.v1",
+            process_kind="unlaunched",
+            executor_id="campaign-controller",
+        )
+        return self._controller_state_receipt(attempt, manifest)
+
+    def _controller_state_receipt(
+        self, attempt: ActionAttempt, manifest: SealedActionResult
+    ) -> tuple[SealedActionResult, str]:
+        """Verify controller evidence without creating an executor output directory."""
         envelope = self.sealer.envelope_bytes(manifest)
         verified = self.sealer.verify_envelope_bytes(
             envelope,
@@ -472,12 +497,7 @@ class CampaignWorker:
             f"bashgym-controller-state://{attempt.attempt_id}/sha256/"
             f"{hashlib.sha256(envelope).hexdigest()}"
         )
-        self.repository.settle_terminal_from_seal(
-            verified,
-            sealed_reference,
-            worker_id=self.worker_id,
-            now=now,
-        )
+        return verified, sealed_reference
 
     def _settle_unregistered_attempt(self, attempt: ActionAttempt, *, now: datetime) -> str:
         """Fail a claimed attempt this worker cannot execute, releasing its claim."""
@@ -686,7 +706,12 @@ class CampaignWorker:
     ) -> None:
         """Bind one data build's remote seal reference to its own sealed identity."""
 
-        envelope = self.sealer.envelope_bytes(data_manifest)
+        try:
+            envelope = self.sealer.envelope_bytes_for_reference(
+                data_manifest, data_attempt.sealed_result_uri
+            )
+        except ArtifactSealError as exc:
+            raise ValueError("remote dataset seal mismatch") from exc
         prefix = f"bashgym-remote-seal://{compute_profile_id}/{data_attempt.attempt_id}/sha256/"
         if (
             not data_attempt.sealed_result_uri
@@ -954,7 +979,9 @@ class CampaignWorker:
                         training_manifest = self.repository.get_attempt_result_manifest(
                             attempt.workspace_id, training_attempt.attempt_id
                         )
-                        training_envelope = self.sealer.envelope_bytes(training_manifest)
+                        training_envelope = self.sealer.envelope_bytes_for_reference(
+                            training_manifest, training_attempt.sealed_result_uri
+                        )
                         training_prefix = (
                             f"bashgym-remote-seal://{remote_resident_model.compute_profile_id}/"
                             f"{training_attempt.attempt_id}/sha256/"
@@ -1287,10 +1314,16 @@ class CampaignWorker:
                 archive_sha256=receipt.archive_sha256,
                 archive_size_bytes=receipt.archive_size_bytes,
             )
+        from bashgym.campaigns.registered_materials import resolve_script
+
         return RemoteLaunchRequest(
             compute_profile_id=executor["compute_profile_id"],
             run_id=attempt.attempt_id,
-            script_path=Path(executor["script_path"]),
+            script_path=resolve_script(
+                Path(executor["script_path"]),
+                executor["expected_script_sha256"],
+                data_directory=self.data_directory,
+            ),
             input_files=input_files,
             script_args=script_args,
             python_executable=executor["python_executable"],
@@ -1341,7 +1374,9 @@ class CampaignWorker:
                 training_attempt.workspace_id,
                 training_attempt.attempt_id,
             )
-            training_envelope = self.sealer.envelope_bytes(training_manifest)
+            training_envelope = self.sealer.envelope_bytes_for_reference(
+                training_manifest, training_attempt.sealed_result_uri
+            )
             training_prefix = (
                 f"bashgym-remote-seal://{source.compute_profile_id}/"
                 f"{training_attempt.attempt_id}/sha256/"
@@ -1967,6 +2002,12 @@ class CampaignWorker:
         if recovery_result is not None:
             return recovery_result
         reconciled = self.reconcile_once(now=tick_at)
+        if not self._stop_requested:
+            cancellation = self.repository.reconcile_cancellation_under_leader(
+                leader, self._unstarted_cancellation_receipt, now=tick_at
+            )
+            if cancellation is not None:
+                return cancellation
         if reconciled is not None:
             return reconciled
         if self._stop_requested:
@@ -2038,6 +2079,7 @@ class CampaignWorker:
                         if result
                         in {
                             "completed",
+                            "cancelled",
                             "reused",
                             "reconciled",
                             "unknown",

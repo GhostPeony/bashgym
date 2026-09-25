@@ -8,7 +8,7 @@ import hashlib
 import json
 import math
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path, PurePosixPath
@@ -417,7 +417,8 @@ class CampaignRuntimeRepository(CampaignRepository):
         self._require_initialized()
         with self._connection() as connection:
             rows = connection.execute(
-                self._attempt_select() + """
+                self._attempt_select()
+                + """
                 WHERE a.workspace_id = ? AND a.campaign_id = ?
                 ORDER BY t.created_at, t.attempt_id
                 """,
@@ -1672,7 +1673,8 @@ class CampaignRuntimeRepository(CampaignRepository):
         self._require_initialized()
         with self._connection() as connection:
             row = connection.execute(
-                self._attempt_select() + """
+                self._attempt_select()
+                + """
                 WHERE a.workspace_id = ? AND a.result_key = ? AND a.action_id != ?
                   AND a.stage_kind = ?
                   AND a.status = ? AND t.status = ? AND t.result_json IS NOT NULL
@@ -1722,7 +1724,8 @@ class CampaignRuntimeRepository(CampaignRepository):
         self._require_initialized()
         with self._connection() as connection:
             row = connection.execute(
-                self._attempt_select() + """
+                self._attempt_select()
+                + """
                 WHERE t.workspace_id = ? AND t.attempt_id = ?
                   AND a.status = ? AND t.status = ?
                 """,
@@ -1877,7 +1880,8 @@ class CampaignRuntimeRepository(CampaignRepository):
         self._require_initialized()
         with self._connection() as connection:
             row = connection.execute(
-                self._attempt_select() + """
+                self._attempt_select()
+                + """
                 WHERE a.workspace_id = ? AND a.campaign_id = ? AND a.study_id = ?
                   AND a.stage_kind = ? AND a.status = ? AND t.status = ?
                   AND t.result_json IS NOT NULL
@@ -1983,7 +1987,8 @@ class CampaignRuntimeRepository(CampaignRepository):
         self._require_initialized()
         with self._connection() as connection:
             row = connection.execute(
-                self._attempt_select() + """
+                self._attempt_select()
+                + """
                 WHERE a.workspace_id = ? AND a.campaign_id = ? AND a.study_id = ?
                   AND a.stage_index = ? AND a.stage_kind = ?
                   AND a.status = ? AND t.status = ?
@@ -2284,7 +2289,8 @@ class CampaignRuntimeRepository(CampaignRepository):
         self._require_initialized()
         with self._connection() as connection:
             row = connection.execute(
-                self._attempt_select() + """
+                self._attempt_select()
+                + """
                 WHERE a.workspace_id = ? AND a.campaign_id = ? AND a.study_id = ?
                   AND a.stage_index = ? AND a.stage_kind = ?
                   AND a.status = ? AND t.status = ?
@@ -2372,7 +2378,8 @@ class CampaignRuntimeRepository(CampaignRepository):
         self._require_initialized()
         with self._connection() as connection:
             row = connection.execute(
-                self._attempt_select() + """
+                self._attempt_select()
+                + """
                 WHERE a.workspace_id = ? AND a.campaign_id = ? AND a.study_id = ?
                   AND a.stage_index = ? AND a.stage_kind = ?
                   AND a.status = ? AND t.status = ?
@@ -2468,7 +2475,8 @@ class CampaignRuntimeRepository(CampaignRepository):
                 raise RecordNotFoundError("development evaluation action not found")
             source_index = int(evaluation["stage_index"]) - 1
             row = connection.execute(
-                self._attempt_select() + """
+                self._attempt_select()
+                + """
                 WHERE a.workspace_id = ? AND a.campaign_id = ? AND a.study_id = ?
                   AND a.stage_index = ? AND a.stage_kind = ?
                   AND a.status = ? AND t.status = ?
@@ -3440,7 +3448,8 @@ class CampaignRuntimeRepository(CampaignRepository):
         with self._connection(immediate=True) as connection:
             self._require_leader(connection, leader, claimed_at)
             row = connection.execute(
-                self._attempt_select() + """
+                self._attempt_select()
+                + """
                   JOIN campaigns c ON c.workspace_id = a.workspace_id AND c.campaign_id = a.campaign_id
                   WHERE a.status = ? AND t.status = ? AND c.status = ?
                   ORDER BY a.created_at, a.action_id LIMIT 1
@@ -3622,8 +3631,328 @@ class CampaignRuntimeRepository(CampaignRepository):
             ).fetchone()
         return self._attempt_from_row(updated)
 
+    def reconcile_cancellation_under_leader(
+        self,
+        leader: LeaseRecord,
+        seal_unstarted: Callable[[ActionAttempt], tuple[SealedActionResult, str]],
+        *,
+        now: datetime | None = None,
+    ) -> str | None:
+        """Drain one cancellation without launching or abandoning uncertain work.
+
+        A never-claimed attempt receives a fence and a verified controller receipt
+        in the same transaction as settlement. A failed seal leaves it unclaimed.
+        The current attempt must be unclaimed; sealed, settled predecessors may
+        prove a retry. Uncertain current work requires executor reconciliation.
+        """
+        settled_at = now or utc_now()
+        terminal = ("completed", "failed", "force_stopped", "cancelled")
+        terminal_studies = (
+            "completed",
+            "promoted",
+            "rejected",
+            "final_rejected",
+            "execution_failed",
+            "abandoned",
+            "cancelled",
+        )
+        with self._connection(immediate=True) as connection:
+            self._require_leader(connection, leader, settled_at)
+            campaigns = connection.execute(
+                "SELECT * FROM campaigns WHERE status = ? ORDER BY updated_at, campaign_id",
+                (CampaignStatus.CANCELLING.value,),
+            ).fetchall()
+            for campaign_row in campaigns:
+                campaign = self._campaign_from_row(campaign_row)
+                key = (campaign.workspace_id, campaign.campaign_id)
+                actions = connection.execute(
+                    "SELECT * FROM campaign_actions WHERE workspace_id = ? AND campaign_id = ? "
+                    "AND status NOT IN (?, ?, ?, ?)",
+                    (*key, *terminal),
+                ).fetchall()
+                attempts = connection.execute(
+                    self._attempt_select() + " WHERE a.workspace_id = ? AND a.campaign_id = ? "
+                    "AND t.status NOT IN (?, ?, ?, ?)",
+                    (*key, *terminal),
+                ).fetchall()
+                if actions or attempts:
+                    if len(actions) != 1 or len(attempts) != 1:
+                        continue
+                    action = actions[0]
+                    attempt = self._attempt_from_row(attempts[0])
+                    if (
+                        action["action_id"] != attempt.action_id
+                        or action["status"] != ActionStatus.SCHEDULED.value
+                        or attempt.status != AttemptStatus.SCHEDULED
+                        or attempt.claim_generation != 0
+                        or attempt.lease_owner is not None
+                        or attempt.lease_expires_at is not None
+                        or attempt.heartbeat_at is not None
+                        or attempt.sealed_result_uri is not None
+                    ):
+                        continue
+                    recorded = connection.execute(
+                        "SELECT 1 FROM campaign_remote_runs "
+                        "WHERE workspace_id = ? AND attempt_id = ? "
+                        "UNION ALL SELECT 1 FROM campaign_attempts "
+                        "WHERE workspace_id = ? AND attempt_id = ? AND result_json IS NOT NULL",
+                        (attempt.workspace_id, attempt.attempt_id) * 2,
+                    ).fetchone()
+                    if recorded is not None:
+                        continue
+                    reservation = json.loads(action["reservation_json"])
+                    previous = connection.execute(
+                        "SELECT * FROM campaign_attempts WHERE workspace_id = ? AND action_id = ? "
+                        "AND attempt_id != ? ORDER BY attempt_number",
+                        (attempt.workspace_id, attempt.action_id, attempt.attempt_id),
+                    ).fetchall()
+                    if len(previous) != attempt.attempt_number - 1:
+                        continue
+                    history_valid = True
+                    for number, prior in enumerate(previous, start=1):
+                        try:
+                            manifest = SealedActionResult.model_validate_json(prior["result_json"])
+                            if (
+                                prior["attempt_number"] != number
+                                or prior["status"] not in {"failed", "cancelled", "force_stopped"}
+                                or manifest.outcome != prior["status"]
+                                or manifest.workspace_id != attempt.workspace_id
+                                or manifest.campaign_id != attempt.campaign_id
+                                or manifest.study_id != attempt.study_id
+                                or manifest.action_id != attempt.action_id
+                                or manifest.attempt_id != prior["attempt_id"]
+                                or manifest.claim_generation != prior["claim_generation"]
+                                or manifest.manifest_revision != attempt.manifest_revision
+                                or manifest.candidate_digest != attempt.candidate_digest
+                                or manifest.input_digest != attempt.input_digest
+                            ):
+                                raise ValueError("prior attempt identity mismatch")
+                            suffix = "" if number == 1 else f"-attempt-{number}"
+                            settlement = connection.execute(
+                                "SELECT * FROM campaign_budget_ledger WHERE workspace_id = ? "
+                                "AND campaign_id = ? AND entry_id = ? AND action_id = ?",
+                                (
+                                    *key,
+                                    f"budget-terminal-{attempt.action_id}{suffix}",
+                                    attempt.action_id,
+                                ),
+                            ).fetchone()
+                            if settlement is None:
+                                raise ValueError("prior attempt settlement missing")
+                            evidence = json.loads(settlement["evidence_json"])
+                            reference = evidence.get("seal_uri")
+                            if (
+                                settlement["entry_kind"] != BudgetEntryKind.SETTLE.value
+                                or settlement["unit"] != reservation["unit"]
+                                or not math.isclose(
+                                    float(settlement["reserved_delta"]),
+                                    -float(reservation["amount"]),
+                                    abs_tol=1e-9,
+                                )
+                                or not any(
+                                    math.isclose(
+                                        float(settlement["actual_delta"]), charge, abs_tol=1e-9
+                                    )
+                                    for charge in (
+                                        _settlement_actual_cost(
+                                            unit=reservation["unit"],
+                                            reservation_amount=float(reservation["amount"]),
+                                            manifest=manifest,
+                                        ),
+                                        # Older terminal settlement charged the full reservation.
+                                        # Preserve that booking, never normalize historical usage.
+                                        float(reservation["amount"]),
+                                    )
+                                )
+                                or not isinstance(reference, str)
+                                or not reference
+                                or evidence.get("outcome") != manifest.outcome
+                                or evidence.get("resource_usage")
+                                != [
+                                    item.model_dump(mode="json") for item in manifest.resource_usage
+                                ]
+                            ):
+                                raise ValueError("prior attempt settlement mismatch")
+                            for output in manifest.outputs:
+                                artifact_id = f"artifact-{hashlib.sha256(f'{manifest.attempt_id}:{output.path}'.encode()).hexdigest()[:24]}"
+                                artifact = connection.execute(
+                                    "SELECT * FROM campaign_artifacts WHERE workspace_id = ? "
+                                    "AND campaign_id = ? AND artifact_id = ?",
+                                    (*key, artifact_id),
+                                ).fetchone()
+                                if (
+                                    artifact is None
+                                    or not artifact["sealed"]
+                                    or not artifact["valid"]
+                                    or artifact["producer_action_id"] != attempt.action_id
+                                    or artifact["uri"]
+                                    != _artifact_reference(reference, output.path)
+                                    or artifact["sha256"] != output.sha256
+                                    or artifact["size_bytes"] != output.size_bytes
+                                    or artifact["schema_name"] != output.schema_name
+                                ):
+                                    raise ValueError("prior attempt artifact mismatch")
+                        except (TypeError, ValueError):
+                            history_valid = False
+                            break
+                    if not history_valid:
+                        continue
+                    lease_key = f"action:{attempt.action_id}"
+                    old_lease = connection.execute(
+                        "SELECT * FROM campaign_scheduler_leases WHERE lease_key = ?",
+                        (lease_key,),
+                    ).fetchone()
+                    generation = 1
+                    if old_lease is not None:
+                        # Capacity preflight can return a claim to generation zero.
+                        # Its exact deferral, or the settled predecessor of an unclaimed
+                        # retry, must explain the expired fence before advancing it.
+                        last_event = connection.execute(
+                            "SELECT * FROM campaign_events WHERE workspace_id = ? "
+                            "AND campaign_id = ? AND json_extract(payload_json, '$.attempt_id') = ? "
+                            "ORDER BY cursor DESC LIMIT 1",
+                            (*key, attempt.attempt_id),
+                        ).fetchone()
+                        if (
+                            _dt(old_lease["expires_at"]) > settled_at
+                            or old_lease["expires_at"] != old_lease["heartbeat_at"]
+                        ):
+                            continue
+                        deferred = json.loads(last_event["payload_json"]) if last_event else {}
+                        deferral_proven = (
+                            last_event is not None
+                            and last_event["event_type"] == "campaign:remote-capacity-blocked"
+                            and last_event["credential_kind"] == CredentialKind.CONTROLLER.value
+                            and last_event["created_at"] == old_lease["heartbeat_at"]
+                            and deferred.get("action_id") == attempt.action_id
+                            and deferred.get("claim_generation") == old_lease["generation"]
+                        )
+                        prior_settlement_proven = bool(previous) and (
+                            previous[-1]["claim_generation"] == old_lease["generation"]
+                            and previous[-1]["lease_owner"] == old_lease["owner_id"]
+                            and previous[-1]["updated_at"] == old_lease["heartbeat_at"]
+                        )
+                        if not deferral_proven and not prior_settlement_proven:
+                            continue
+                        generation = int(old_lease["generation"]) + 1
+                    elif previous:
+                        # A settled predecessor must leave its exact expired action fence.
+                        continue
+                    reserved = connection.execute(
+                        "SELECT COALESCE(SUM(reserved_delta), 0) FROM campaign_budget_ledger "
+                        "WHERE workspace_id = ? AND campaign_id = ? AND action_id = ? AND unit = ?",
+                        (*key, attempt.action_id, reservation["unit"]),
+                    ).fetchone()[0]
+                    if not math.isclose(
+                        float(reserved), float(reservation["amount"]), abs_tol=1e-9
+                    ):
+                        continue
+                    connection.execute(
+                        "INSERT INTO campaign_scheduler_leases "
+                        "(lease_key, owner_id, generation, expires_at, heartbeat_at) VALUES (?, ?, ?, ?, ?) "
+                        "ON CONFLICT(lease_key) DO UPDATE SET owner_id = excluded.owner_id, "
+                        "generation = excluded.generation, expires_at = excluded.expires_at, "
+                        "heartbeat_at = excluded.heartbeat_at",
+                        (
+                            lease_key,
+                            leader.owner_id,
+                            generation,
+                            _iso(leader.expires_at),
+                            _iso(settled_at),
+                        ),
+                    )
+                    connection.execute(
+                        "UPDATE campaign_attempts SET status = ?, claim_generation = ?, "
+                        "lease_owner = ?, lease_expires_at = ?, heartbeat_at = ? "
+                        "WHERE workspace_id = ? AND attempt_id = ?",
+                        (
+                            AttemptStatus.RUNNING.value,
+                            generation,
+                            leader.owner_id,
+                            _iso(leader.expires_at),
+                            _iso(settled_at),
+                            attempt.workspace_id,
+                            attempt.attempt_id,
+                        ),
+                    )
+                    claimed = self._attempt_from_row(
+                        connection.execute(
+                            self._attempt_select()
+                            + " WHERE t.workspace_id = ? AND t.attempt_id = ?",
+                            (attempt.workspace_id, attempt.attempt_id),
+                        ).fetchone()
+                    )
+                    manifest, reference = seal_unstarted(claimed)
+                    if (
+                        manifest.outcome != "cancelled"
+                        or manifest.exit_reason != "campaign_cancelled_before_launch"
+                        or manifest.resource_usage
+                    ):
+                        raise ActionIdentityMismatchError(ActionIdentityMismatchError.code)
+                    self._settle_terminal_in_transaction(
+                        connection, manifest, reference, worker_id=leader.owner_id, now=settled_at
+                    )
+                else:
+                    # Unknown reservations require accounting review, never a blanket release.
+                    reservations = connection.execute(
+                        "SELECT SUM(reserved_delta) FROM campaign_budget_ledger "
+                        "WHERE workspace_id = ? AND campaign_id = ? GROUP BY unit",
+                        key,
+                    ).fetchall()
+                    if any(
+                        not math.isclose(float(row[0]), 0, abs_tol=1e-9) for row in reservations
+                    ):
+                        continue
+                    connection.execute(
+                        "UPDATE campaigns SET status = ?, active_action_id = NULL, "
+                        "active_study_id = NULL, version = version + 1, updated_at = ? "
+                        "WHERE workspace_id = ? AND campaign_id = ?",
+                        (CampaignStatus.CANCELLED.value, _iso(settled_at), *key),
+                    )
+                    self._insert_event(
+                        connection,
+                        CampaignEvent(
+                            event_id=f"evt-{hashlib.sha256(f'cancel:{key}:{campaign.version}'.encode()).hexdigest()[:24]}",
+                            workspace_id=campaign.workspace_id,
+                            campaign_id=campaign.campaign_id,
+                            sequence=self._next_event_sequence(connection, *key),
+                            aggregate_version=campaign.version + 1,
+                            event_type="campaign:cancelled",
+                            payload={"reason": "no_unfinished_execution"},
+                            actor_id="campaign-controller",
+                            credential_kind=CredentialKind.CONTROLLER,
+                            correlation_id=f"worker-{leader.owner_id}",
+                            idempotency_key=f"cancel-settled-{campaign.version}",
+                            created_at=settled_at,
+                        ),
+                    )
+                connection.execute(
+                    "UPDATE campaign_studies SET status = ?, version = version + 1, updated_at = ? "
+                    "WHERE workspace_id = ? AND campaign_id = ? "
+                    "AND status NOT IN (?, ?, ?, ?, ?, ?, ?)",
+                    (StudyStatus.CANCELLED.value, _iso(settled_at), *key, *terminal_studies),
+                )
+                return "cancelled"
+        return None
+
     def settle_terminal_from_seal(
         self,
+        manifest: SealedActionResult,
+        sealed_directory: Path | str,
+        *,
+        worker_id: str,
+        now: datetime | None = None,
+    ) -> RuntimeCompletion:
+        """Atomically preserve terminal evidence, settle budget, and release the action."""
+
+        with self._connection(immediate=True) as connection:
+            return self._settle_terminal_in_transaction(
+                connection, manifest, sealed_directory, worker_id=worker_id, now=now
+            )
+
+    def _settle_terminal_in_transaction(
+        self,
+        connection: sqlite3.Connection,
         manifest: SealedActionResult,
         sealed_directory: Path | str,
         *,
@@ -3641,262 +3970,257 @@ class CampaignRuntimeRepository(CampaignRepository):
             "force_stopped": (AttemptStatus.FORCE_STOPPED, ActionStatus.FORCE_STOPPED),
         }
         attempt_status, action_status = status_map[manifest.outcome]
-        with self._connection(immediate=True) as connection:
-            row = connection.execute(
-                self._attempt_select() + " WHERE t.workspace_id = ? AND t.attempt_id = ?",
-                (manifest.workspace_id, manifest.attempt_id),
+        row = connection.execute(
+            self._attempt_select() + " WHERE t.workspace_id = ? AND t.attempt_id = ?",
+            (manifest.workspace_id, manifest.attempt_id),
+        ).fetchone()
+        if row is None:
+            raise RecordNotFoundError("campaign attempt not found")
+        attempt = self._attempt_from_row(row)
+        expected = (
+            attempt.workspace_id,
+            attempt.campaign_id,
+            attempt.study_id,
+            attempt.action_id,
+            attempt.attempt_id,
+            attempt.manifest_revision,
+            attempt.candidate_digest,
+            attempt.input_digest,
+            attempt.claim_generation,
+        )
+        actual = (
+            manifest.workspace_id,
+            manifest.campaign_id,
+            manifest.study_id,
+            manifest.action_id,
+            manifest.attempt_id,
+            manifest.manifest_revision,
+            manifest.candidate_digest,
+            manifest.input_digest,
+            manifest.claim_generation,
+        )
+        if actual != expected:
+            raise ActionIdentityMismatchError(ActionIdentityMismatchError.code)
+        if attempt.status == attempt_status:
+            event_row = connection.execute(
+                """
+                SELECT * FROM campaign_events
+                WHERE workspace_id = ? AND campaign_id = ?
+                  AND json_extract(payload_json, '$.attempt_id') = ?
+                ORDER BY cursor DESC LIMIT 1
+                """,
+                (manifest.workspace_id, manifest.campaign_id, manifest.attempt_id),
             ).fetchone()
-            if row is None:
-                raise RecordNotFoundError("campaign attempt not found")
-            attempt = self._attempt_from_row(row)
-            expected = (
-                attempt.workspace_id,
-                attempt.campaign_id,
-                attempt.study_id,
-                attempt.action_id,
-                attempt.attempt_id,
-                attempt.manifest_revision,
-                attempt.candidate_digest,
-                attempt.input_digest,
-                attempt.claim_generation,
-            )
-            actual = (
-                manifest.workspace_id,
-                manifest.campaign_id,
-                manifest.study_id,
-                manifest.action_id,
-                manifest.attempt_id,
-                manifest.manifest_revision,
-                manifest.candidate_digest,
-                manifest.input_digest,
-                manifest.claim_generation,
-            )
-            if actual != expected:
-                raise ActionIdentityMismatchError(ActionIdentityMismatchError.code)
-            if attempt.status == attempt_status:
-                event_row = connection.execute(
-                    """
-                    SELECT * FROM campaign_events
-                    WHERE workspace_id = ? AND campaign_id = ?
-                      AND json_extract(payload_json, '$.attempt_id') = ?
-                    ORDER BY cursor DESC LIMIT 1
-                    """,
-                    (manifest.workspace_id, manifest.campaign_id, manifest.attempt_id),
-                ).fetchone()
-                campaign_row = connection.execute(
-                    "SELECT version FROM campaigns WHERE workspace_id = ? AND campaign_id = ?",
-                    (manifest.workspace_id, manifest.campaign_id),
-                ).fetchone()
-                return RuntimeCompletion(
-                    attempt,
-                    int(campaign_row["version"]),
-                    self._event_from_row(event_row),
-                    replayed=True,
-                )
-            if attempt.status not in {AttemptStatus.RUNNING, AttemptStatus.UNKNOWN}:
-                raise ActionClaimConflictError(ActionClaimConflictError.code)
-            lease = connection.execute(
-                """
-                SELECT 1 FROM campaign_scheduler_leases
-                WHERE lease_key = ? AND owner_id = ? AND generation = ? AND expires_at > ?
-                """,
-                (
-                    f"action:{manifest.action_id}",
-                    worker_id,
-                    manifest.claim_generation,
-                    _iso(settled_at),
-                ),
-            ).fetchone()
-            if attempt.lease_owner != worker_id or lease is None:
-                raise LeaseLostError(LeaseLostError.code)
-            action_row = connection.execute(
-                "SELECT * FROM campaign_actions WHERE workspace_id = ? AND action_id = ?",
-                (manifest.workspace_id, manifest.action_id),
-            ).fetchone()
-            reservation = json.loads(action_row["reservation_json"])
-            actual_cost = _settlement_actual_cost(
-                unit=reservation["unit"],
-                reservation_amount=float(reservation["amount"]),
-                manifest=manifest,
-            )
-            for output in manifest.outputs:
-                artifact_id = f"artifact-{hashlib.sha256(f'{manifest.attempt_id}:{output.path}'.encode()).hexdigest()[:24]}"
-                connection.execute(
-                    """
-                    INSERT OR IGNORE INTO campaign_artifacts(
-                        workspace_id, campaign_id, artifact_id, producer_action_id,
-                        uri, sha256, size_bytes, schema_name, sealed, valid,
-                        metadata_json, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?)
-                    """,
-                    (
-                        manifest.workspace_id,
-                        manifest.campaign_id,
-                        artifact_id,
-                        manifest.action_id,
-                        _artifact_reference(sealed_directory, output.path),
-                        output.sha256,
-                        output.size_bytes,
-                        output.schema_name,
-                        _json(
-                            {
-                                "attempt_id": manifest.attempt_id,
-                                "outcome": manifest.outcome,
-                            }
-                        ),
-                        _iso(settled_at),
-                    ),
-                )
-            connection.execute(
-                """
-                INSERT OR IGNORE INTO campaign_budget_ledger(
-                    workspace_id, campaign_id, entry_id, unit, entry_kind,
-                    reserved_delta, actual_delta, limit_delta, action_id,
-                    evidence_json, actor_id, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
-                """,
-                (
-                    manifest.workspace_id,
-                    manifest.campaign_id,
-                    (
-                        f"budget-terminal-{manifest.action_id}"
-                        if attempt.attempt_number == 1
-                        else f"budget-terminal-{manifest.action_id}-attempt-{attempt.attempt_number}"
-                    ),
-                    reservation["unit"],
-                    BudgetEntryKind.SETTLE.value,
-                    -float(reservation["amount"]),
-                    actual_cost,
-                    manifest.action_id,
-                    _json(
-                        {
-                            "seal_uri": str(sealed_directory),
-                            "outcome": manifest.outcome,
-                            "resource_usage": [
-                                item.model_dump(mode="json") for item in manifest.resource_usage
-                            ],
-                        }
-                    ),
-                    "campaign-controller",
-                    _iso(settled_at),
-                ),
-            )
-            connection.execute(
-                """
-                UPDATE campaign_attempts SET status = ?, result_json = ?, updated_at = ?
-                WHERE workspace_id = ? AND attempt_id = ? AND claim_generation = ?
-                """,
-                (
-                    attempt_status.value,
-                    _json(manifest.model_dump(mode="json")),
-                    _iso(settled_at),
-                    manifest.workspace_id,
-                    manifest.attempt_id,
-                    manifest.claim_generation,
-                ),
-            )
-            connection.execute(
-                """
-                UPDATE campaign_actions SET status = ?, sealed_result_uri = ?,
-                    version = version + 1, updated_at = ?
-                WHERE workspace_id = ? AND action_id = ?
-                """,
-                (
-                    action_status.value,
-                    str(sealed_directory),
-                    _iso(settled_at),
-                    manifest.workspace_id,
-                    manifest.action_id,
-                ),
-            )
             campaign_row = connection.execute(
-                "SELECT * FROM campaigns WHERE workspace_id = ? AND campaign_id = ?",
+                "SELECT version FROM campaigns WHERE workspace_id = ? AND campaign_id = ?",
                 (manifest.workspace_id, manifest.campaign_id),
             ).fetchone()
-            campaign = self._campaign_from_row(campaign_row)
-            cancellation_settled = campaign.status == CampaignStatus.CANCELLING
-            study_status = (
-                StudyStatus.CANCELLED
-                if cancellation_settled or manifest.outcome != "failed"
-                else StudyStatus.EXECUTION_FAILED
+            return RuntimeCompletion(
+                attempt,
+                int(campaign_row["version"]),
+                self._event_from_row(event_row),
+                replayed=True,
             )
+        if attempt.status not in {AttemptStatus.RUNNING, AttemptStatus.UNKNOWN}:
+            raise ActionClaimConflictError(ActionClaimConflictError.code)
+        lease = connection.execute(
+            """
+            SELECT 1 FROM campaign_scheduler_leases
+            WHERE lease_key = ? AND owner_id = ? AND generation = ? AND expires_at > ?
+            """,
+            (
+                f"action:{manifest.action_id}",
+                worker_id,
+                manifest.claim_generation,
+                _iso(settled_at),
+            ),
+        ).fetchone()
+        if attempt.lease_owner != worker_id or lease is None:
+            raise LeaseLostError(LeaseLostError.code)
+        action_row = connection.execute(
+            "SELECT * FROM campaign_actions WHERE workspace_id = ? AND action_id = ?",
+            (manifest.workspace_id, manifest.action_id),
+        ).fetchone()
+        reservation = json.loads(action_row["reservation_json"])
+        actual_cost = _settlement_actual_cost(
+            unit=reservation["unit"],
+            reservation_amount=float(reservation["amount"]),
+            manifest=manifest,
+        )
+        for output in manifest.outputs:
+            artifact_id = f"artifact-{hashlib.sha256(f'{manifest.attempt_id}:{output.path}'.encode()).hexdigest()[:24]}"
             connection.execute(
                 """
-                UPDATE campaign_studies SET status = ?, version = version + 1, updated_at = ?
-                WHERE workspace_id = ? AND study_id = ?
+                INSERT OR IGNORE INTO campaign_artifacts(
+                    workspace_id, campaign_id, artifact_id, producer_action_id,
+                    uri, sha256, size_bytes, schema_name, sealed, valid,
+                    metadata_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?)
                 """,
                 (
-                    study_status.value,
-                    _iso(settled_at),
-                    manifest.workspace_id,
-                    manifest.study_id,
-                ),
-            )
-            next_campaign_status = (
-                CampaignStatus.CANCELLED if cancellation_settled else campaign.status
-            )
-            connection.execute(
-                """
-                UPDATE campaigns SET status = ?, active_action_id = NULL,
-                    active_study_id = NULL, version = version + 1, updated_at = ?
-                WHERE workspace_id = ? AND campaign_id = ? AND version = ?
-                """,
-                (
-                    next_campaign_status.value,
-                    _iso(settled_at),
                     manifest.workspace_id,
                     manifest.campaign_id,
-                    campaign.version,
-                ),
-            )
-            connection.execute(
-                """
-                UPDATE campaign_scheduler_leases SET expires_at = ?, heartbeat_at = ?
-                WHERE lease_key = ? AND generation = ?
-                """,
-                (
-                    _iso(settled_at),
-                    _iso(settled_at),
-                    f"action:{manifest.action_id}",
-                    manifest.claim_generation,
-                ),
-            )
-            event_type = (
-                "campaign:cancelled"
-                if cancellation_settled
-                else f"campaign:action-{manifest.outcome.replace('_', '-')}"
-            )
-            event = CampaignEvent(
-                event_id=f"evt-{hashlib.sha256(f'terminal:{manifest.attempt_id}:{manifest.outcome}'.encode()).hexdigest()[:24]}",
-                workspace_id=manifest.workspace_id,
-                campaign_id=manifest.campaign_id,
-                sequence=self._next_event_sequence(
-                    connection, manifest.workspace_id, manifest.campaign_id
-                ),
-                aggregate_version=campaign.version + 1,
-                event_type=event_type,
-                payload={
-                    "action_id": manifest.action_id,
-                    "attempt_id": manifest.attempt_id,
-                    "study_id": manifest.study_id,
-                    "stage": attempt.stage.value,
-                    "outcome": manifest.outcome,
-                    "exit_reason": manifest.exit_reason,
-                    "failure_class": (
-                        manifest.failure_class.value if manifest.failure_class else None
+                    artifact_id,
+                    manifest.action_id,
+                    _artifact_reference(sealed_directory, output.path),
+                    output.sha256,
+                    output.size_bytes,
+                    output.schema_name,
+                    _json(
+                        {
+                            "attempt_id": manifest.attempt_id,
+                            "outcome": manifest.outcome,
+                        }
                     ),
-                },
-                actor_id="campaign-controller",
-                credential_kind=CredentialKind.CONTROLLER,
-                correlation_id=f"worker-{worker_id}",
-                idempotency_key=f"terminal-{manifest.attempt_id}-{manifest.outcome}",
-                created_at=settled_at,
+                    _iso(settled_at),
+                ),
             )
-            self._insert_event(connection, event)
-            updated = connection.execute(
-                self._attempt_select() + " WHERE t.workspace_id = ? AND t.attempt_id = ?",
-                (manifest.workspace_id, manifest.attempt_id),
-            ).fetchone()
+        connection.execute(
+            """
+            INSERT OR IGNORE INTO campaign_budget_ledger(
+                workspace_id, campaign_id, entry_id, unit, entry_kind,
+                reserved_delta, actual_delta, limit_delta, action_id,
+                evidence_json, actor_id, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
+            """,
+            (
+                manifest.workspace_id,
+                manifest.campaign_id,
+                (
+                    f"budget-terminal-{manifest.action_id}"
+                    if attempt.attempt_number == 1
+                    else f"budget-terminal-{manifest.action_id}-attempt-{attempt.attempt_number}"
+                ),
+                reservation["unit"],
+                BudgetEntryKind.SETTLE.value,
+                -float(reservation["amount"]),
+                actual_cost,
+                manifest.action_id,
+                _json(
+                    {
+                        "seal_uri": str(sealed_directory),
+                        "outcome": manifest.outcome,
+                        "resource_usage": [
+                            item.model_dump(mode="json") for item in manifest.resource_usage
+                        ],
+                    }
+                ),
+                "campaign-controller",
+                _iso(settled_at),
+            ),
+        )
+        connection.execute(
+            """
+            UPDATE campaign_attempts SET status = ?, result_json = ?, updated_at = ?
+            WHERE workspace_id = ? AND attempt_id = ? AND claim_generation = ?
+            """,
+            (
+                attempt_status.value,
+                _json(manifest.model_dump(mode="json")),
+                _iso(settled_at),
+                manifest.workspace_id,
+                manifest.attempt_id,
+                manifest.claim_generation,
+            ),
+        )
+        connection.execute(
+            """
+            UPDATE campaign_actions SET status = ?, sealed_result_uri = ?,
+                version = version + 1, updated_at = ?
+            WHERE workspace_id = ? AND action_id = ?
+            """,
+            (
+                action_status.value,
+                str(sealed_directory),
+                _iso(settled_at),
+                manifest.workspace_id,
+                manifest.action_id,
+            ),
+        )
+        campaign_row = connection.execute(
+            "SELECT * FROM campaigns WHERE workspace_id = ? AND campaign_id = ?",
+            (manifest.workspace_id, manifest.campaign_id),
+        ).fetchone()
+        campaign = self._campaign_from_row(campaign_row)
+        cancellation_settled = campaign.status == CampaignStatus.CANCELLING
+        study_status = (
+            StudyStatus.CANCELLED
+            if cancellation_settled or manifest.outcome != "failed"
+            else StudyStatus.EXECUTION_FAILED
+        )
+        connection.execute(
+            """
+            UPDATE campaign_studies SET status = ?, version = version + 1, updated_at = ?
+            WHERE workspace_id = ? AND study_id = ?
+            """,
+            (
+                study_status.value,
+                _iso(settled_at),
+                manifest.workspace_id,
+                manifest.study_id,
+            ),
+        )
+        next_campaign_status = CampaignStatus.CANCELLED if cancellation_settled else campaign.status
+        connection.execute(
+            """
+            UPDATE campaigns SET status = ?, active_action_id = NULL,
+                active_study_id = NULL, version = version + 1, updated_at = ?
+            WHERE workspace_id = ? AND campaign_id = ? AND version = ?
+            """,
+            (
+                next_campaign_status.value,
+                _iso(settled_at),
+                manifest.workspace_id,
+                manifest.campaign_id,
+                campaign.version,
+            ),
+        )
+        connection.execute(
+            """
+            UPDATE campaign_scheduler_leases SET expires_at = ?, heartbeat_at = ?
+            WHERE lease_key = ? AND generation = ?
+            """,
+            (
+                _iso(settled_at),
+                _iso(settled_at),
+                f"action:{manifest.action_id}",
+                manifest.claim_generation,
+            ),
+        )
+        event_type = (
+            "campaign:cancelled"
+            if cancellation_settled
+            else f"campaign:action-{manifest.outcome.replace('_', '-')}"
+        )
+        event = CampaignEvent(
+            event_id=f"evt-{hashlib.sha256(f'terminal:{manifest.attempt_id}:{manifest.outcome}'.encode()).hexdigest()[:24]}",
+            workspace_id=manifest.workspace_id,
+            campaign_id=manifest.campaign_id,
+            sequence=self._next_event_sequence(
+                connection, manifest.workspace_id, manifest.campaign_id
+            ),
+            aggregate_version=campaign.version + 1,
+            event_type=event_type,
+            payload={
+                "action_id": manifest.action_id,
+                "attempt_id": manifest.attempt_id,
+                "study_id": manifest.study_id,
+                "stage": attempt.stage.value,
+                "outcome": manifest.outcome,
+                "exit_reason": manifest.exit_reason,
+                "failure_class": (manifest.failure_class.value if manifest.failure_class else None),
+            },
+            actor_id="campaign-controller",
+            credential_kind=CredentialKind.CONTROLLER,
+            correlation_id=f"worker-{worker_id}",
+            idempotency_key=f"terminal-{manifest.attempt_id}-{manifest.outcome}",
+            created_at=settled_at,
+        )
+        self._insert_event(connection, event)
+        updated = connection.execute(
+            self._attempt_select() + " WHERE t.workspace_id = ? AND t.attempt_id = ?",
+            (manifest.workspace_id, manifest.attempt_id),
+        ).fetchone()
         return RuntimeCompletion(self._attempt_from_row(updated), campaign.version + 1, event)
 
     @staticmethod

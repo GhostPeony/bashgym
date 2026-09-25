@@ -1038,6 +1038,7 @@ def test_evaluation_remote_request_regenerates_context_and_revalidates_sealed_mo
             return dataset
 
     worker = CampaignWorker.__new__(CampaignWorker)
+    worker.data_directory = tmp_path
     worker.repository = Repository()
     worker.sealer = sealer
     worker.remote_executor_profiles = {

@@ -34,7 +34,7 @@ from typing import Any, Literal, Protocol
 from uuid import uuid4
 
 import psutil
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
 from bashgym.api_base import open_api_url
 from bashgym.campaigns.artifacts import ArtifactSealer
@@ -171,6 +171,22 @@ class WorkerRunConfig(BaseModel):
             ):
                 raise ValueError("compute profile IDs must be simple identifiers")
         return value
+
+    @field_validator("approved_remote_profiles", mode="before")
+    @classmethod
+    def bind_material_root(cls, value: Any, info: ValidationInfo) -> Any:
+        root = info.data.get("data_directory")
+        if root is None or not isinstance(value, (list, tuple)):
+            return value
+        return tuple(
+            ApprovedRemoteExecutorProfile.model_validate(
+                profile.model_dump(mode="python")
+                if isinstance(profile, ApprovedRemoteExecutorProfile)
+                else profile,
+                context={"material_root": root},
+            )
+            for profile in value
+        )
 
     @field_validator("approved_remote_profiles")
     @classmethod
@@ -394,7 +410,7 @@ def _migrate_legacy_evaluator_output_args(payload: dict[str, Any]) -> bool:
         if profile_changed:
             profile.pop("profile_digest", None)
             profile["profile_digest"] = ApprovedRemoteExecutorProfile.model_validate(
-                profile
+                profile, context={"material_root": payload["data_directory"]}
             ).profile_digest
             changed = True
     return changed

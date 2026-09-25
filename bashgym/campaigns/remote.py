@@ -13,7 +13,14 @@ from enum import Enum
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
-from pydantic import Field, ValidationError, field_validator, model_validator
+from pydantic import (
+    Field,
+    PrivateAttr,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 from bashgym.campaigns.autoresearch_evidence import AUTORESEARCH_EVALUATION_FILENAME
 from bashgym.campaigns.contracts import (
@@ -967,6 +974,8 @@ class PinnedRemoteStageProfile(FrozenContractModel):
     schema_version: Literal["campaign_pinned_remote_stage_profile.v1"] = (
         "campaign_pinned_remote_stage_profile.v1"
     )
+    _material_root: Path | None = PrivateAttr(default=None)
+
     stage: StageKind
     script_path: Path
     script_sha256: HexDigest
@@ -1002,7 +1011,7 @@ class PinnedRemoteStageProfile(FrozenContractModel):
     @classmethod
     def pinned_script(cls, value: Path) -> Path:
         candidate = value.expanduser()
-        if candidate.is_symlink() or not candidate.is_file():
+        if candidate.is_symlink() or (candidate.exists() and not candidate.is_file()):
             raise ValueError("approved compute script must be a regular non-symlink file")
         if candidate.suffix.casefold() != ".py":
             raise ValueError("approved compute script must be a Python file")
@@ -1056,7 +1065,7 @@ class PinnedRemoteStageProfile(FrozenContractModel):
         return value
 
     @model_validator(mode="after")
-    def verify_contract_and_materials(self) -> PinnedRemoteStageProfile:
+    def verify_contract_and_materials(self, info: ValidationInfo) -> PinnedRemoteStageProfile:
         if (
             self.stage
             not in {
@@ -1099,16 +1108,17 @@ class PinnedRemoteStageProfile(FrozenContractModel):
             for argument in self.script_args
         ):
             raise ValueError("reserved training input argument must be supplied by the ABI")
+        if info.context and "material_root" in info.context:
+            self._material_root = Path(info.context["material_root"]).expanduser().resolve()
         self.verify_materials()
         return self
 
     def verify_materials(self) -> None:
         """Fail closed if approved local launch material changes after configuration."""
 
-        if self.script_path.is_symlink() or not self.script_path.is_file():
-            raise ValueError("approved training script is missing or not a regular file")
-        if _sha256_file(self.script_path) != self.script_sha256:
-            raise ValueError("approved training script hash mismatch")
+        from bashgym.campaigns.registered_materials import resolve_script
+
+        resolve_script(self.script_path, self.script_sha256, data_directory=self._material_root)
         for path in self.input_files:
             if path.is_symlink() or not path.is_file():
                 raise ValueError("approved input file is missing or not a regular file")
@@ -2619,14 +2629,19 @@ def inspect_model(path, model_id, revision):
 """
 
 
-_REMOTE_MODEL_REGISTER_SCRIPT = _REMOTE_MODEL_INSPECTION_SCRIPT + """\
+_REMOTE_MODEL_REGISTER_SCRIPT = (
+    _REMOTE_MODEL_INSPECTION_SCRIPT
+    + """\
 path, model_id, revision = sys.argv[1:]
 receipt = inspect_model(path, model_id, revision)
 print(json.dumps(receipt, sort_keys=True, separators=(",", ":")))
 """
+)
 
 
-_REMOTE_MODEL_ACQUIRE_SCRIPT = _REMOTE_MODEL_INSPECTION_SCRIPT + """\
+_REMOTE_MODEL_ACQUIRE_SCRIPT = (
+    _REMOTE_MODEL_INSPECTION_SCRIPT
+    + """\
 import os
 
 path, model_id, revision, auth_env, request_digest = sys.argv[1:]
@@ -2681,6 +2696,7 @@ else:
     os.rename(partial, destination)
 print(json.dumps(receipt, sort_keys=True, separators=(",", ":")))
 """
+)
 
 
 def _remote_model_registration_command(request: RemoteModelRegistrationRequest) -> str:

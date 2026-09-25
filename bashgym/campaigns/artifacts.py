@@ -96,7 +96,9 @@ class ArtifactSealer:
         return tuple(outputs)
 
     def _signature(self, manifest: SealedActionResult) -> str:
-        payload = manifest.model_dump(mode="json")
+        return self._payload_signature(manifest.model_dump(mode="json"))
+
+    def _payload_signature(self, payload: Any) -> str:
         return hmac.new(self._key, _canonical_bytes(payload), hashlib.sha256).hexdigest()
 
     def sign_canonical_payload(self, value: Any, *, domain: str) -> str:
@@ -118,6 +120,36 @@ class ArtifactSealer:
                 "signature": self._signature(manifest),
             }
         )
+
+    def envelope_bytes_for_reference(
+        self, manifest: SealedActionResult, reference: str | None
+    ) -> bytes:
+        """Reconstruct only an envelope bound to the persisted immutable digest.
+
+        Pre-classification seals omitted the optional failure_class field. Keep
+        new writes canonical, but authenticate that known older representation
+        without rewriting its receipt or discarding a declared failure class.
+        Callers still verify the full reference prefix and expected identity.
+        """
+        digest = str(reference or "").rpartition("/sha256/")[2]
+        if len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest):
+            raise ArtifactSealError(f"{ArtifactSealError.code}: invalid seal reference")
+        envelope = self.envelope_bytes(manifest)
+        if hashlib.sha256(envelope).hexdigest() == digest:
+            return envelope
+        if manifest.failure_class is None:
+            payload = manifest.model_dump(mode="json", exclude={"failure_class"})
+            legacy = _canonical_bytes(
+                {
+                    "schema_version": "sealed_action_result_envelope.v1",
+                    "key_version": self.key_version,
+                    "manifest": payload,
+                    "signature": self._payload_signature(payload),
+                }
+            )
+            if hashlib.sha256(legacy).hexdigest() == digest:
+                return legacy
+        raise ArtifactSealError(f"{ArtifactSealError.code}: seal reference digest mismatch")
 
     def verify_envelope_bytes(
         self,
@@ -141,9 +173,11 @@ class ArtifactSealer:
                 raise ValueError("wrong envelope schema")
             if envelope.get("key_version") != self.key_version:
                 raise ValueError("wrong seal key version")
-            manifest = SealedActionResult.model_validate(envelope["manifest"])
-            if not hmac.compare_digest(envelope["signature"], self._signature(manifest)):
+            if not hmac.compare_digest(
+                envelope["signature"], self._payload_signature(envelope["manifest"])
+            ):
                 raise ValueError("signature mismatch")
+            manifest = SealedActionResult.model_validate(envelope["manifest"])
         except (KeyError, TypeError, ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise ArtifactSealError(f"{ArtifactSealError.code}: invalid seal envelope") from exc
         expected_identity = {
@@ -238,9 +272,11 @@ class ArtifactSealer:
                 raise ValueError("wrong envelope schema")
             if envelope.get("key_version") != self.key_version:
                 raise ValueError("wrong seal key version")
-            manifest = SealedActionResult.model_validate(envelope["manifest"])
-            if not hmac.compare_digest(envelope["signature"], self._signature(manifest)):
+            if not hmac.compare_digest(
+                envelope["signature"], self._payload_signature(envelope["manifest"])
+            ):
                 raise ValueError("signature mismatch")
+            manifest = SealedActionResult.model_validate(envelope["manifest"])
         except (OSError, KeyError, TypeError, ValueError) as exc:
             raise ArtifactSealError(f"{ArtifactSealError.code}: invalid seal envelope") from exc
 

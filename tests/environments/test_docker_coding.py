@@ -259,3 +259,51 @@ def test_nemo_scorer_runs_the_same_docker_verifier_and_rejects_modified_contract
         modified["metadata"] = {**modified["metadata"], "content_sha256": "0" * 64}
     with pytest.raises(ValueError, match="modified"):
         environments.score_personal_coding_nemo_response(response, modified, IMAGE, client=client)
+
+
+def test_docker_episode_mounts_read_only_inputs_with_configured_limits(tmp_path):
+    from bashgym.environments.docker_coding import DockerCodingEpisode
+
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "table.csv").write_text("a\n1\n")
+    client = FakeClient()
+    with DockerCodingEpisode(
+        spec(),
+        image=IMAGE,
+        client=client,
+        memory_limit="8g",
+        cpu_limit=2.0,
+        read_only_mounts={"/home/user/input": data},
+    ):
+        pass
+    created = client.created[0]
+    assert created["mem_limit"] == "8g"
+    assert created["nano_cpus"] == int(2e9)
+    mount = next(m for m in created["mounts"] if m["Target"] == "/home/user/input")
+    assert mount["ReadOnly"] is True
+    assert Path(mount["Source"]) == data.resolve()
+    assert client.removed
+
+
+@pytest.mark.parametrize(
+    "target", ["relative/input", "/workspace/data", "/workspace", "/home/../etc", "/"]
+)
+def test_docker_episode_rejects_unsafe_mount_targets(tmp_path, target):
+    from bashgym.environments.docker_coding import DockerCodingEpisode
+
+    with pytest.raises(ValueError, match="read-only mount"):
+        DockerCodingEpisode(spec(), image=IMAGE, read_only_mounts={target: tmp_path})
+
+
+def test_docker_episode_rejects_missing_or_linked_mount_sources(tmp_path):
+    from bashgym.environments.docker_coding import DockerCodingEpisode
+
+    with pytest.raises(ValueError, match="read-only mount"):
+        DockerCodingEpisode(
+            spec(), image=IMAGE, read_only_mounts={"/home/user/input": tmp_path / "missing"}
+        )
+    with pytest.raises(ValueError, match="memory limit"):
+        DockerCodingEpisode(spec(), image=IMAGE, memory_limit="lots")
+    with pytest.raises(ValueError, match="CPU limit"):
+        DockerCodingEpisode(spec(), image=IMAGE, cpu_limit=0)

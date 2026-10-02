@@ -67,6 +67,8 @@ LEGACY_WHEEL_RESIDUE = {
     "bashgym/campaigns/installation.py": Counter({"allow_memexai_handoff": 1}),
     "bashgym/campaigns/proposals.py": Counter({"capability.handoff_memexai_prepare": 1}),
 }
+# Fixed sandbox paths that the SmolDataEnvs prompt names; not a user home directory.
+REVIEWED_CONTAINER_PATHS = ("/home/user/input",)
 LEGACY_RESIDUE_TOKEN = re.compile(
     r"[a-z0-9_.]*memexai[a-z0-9_.]*",
     re.IGNORECASE,
@@ -226,6 +228,8 @@ def test_every_text_wheel_member_has_no_unreviewed_private_residue(
                 observed_legacy[name] = legacy
             scrubbed = LEGACY_RESIDUE_TOKEN.sub("", searchable)
             assert private_term.search(scrubbed) is None, name
+            for path in REVIEWED_CONTAINER_PATHS:
+                scrubbed = scrubbed.replace(path, "")
             assert private_path.search(scrubbed) is None, name
 
     assert observed_legacy == LEGACY_WHEEL_RESIDUE

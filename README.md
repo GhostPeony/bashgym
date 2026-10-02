@@ -95,8 +95,10 @@ See the [research studio guide](docs/RESEARCH_STUDIO.md) for readiness checks,
 optional NeMo Data Designer, installation boundaries and remaining live gates.
 The [bounded coding benchmark path](docs/training/coding-benchmarks.md) connects
 pinned function-completion evaluations and a small SFT intervention to the
-existing campaign worker. Preparation and fixture checks do not establish a
-model quality improvement.
+existing campaign worker. The [data-analysis benchmark path](docs/training/data-analysis-benchmarks.md)
+adds a SmolDataEnvs evaluator with hash-pinned task data and an offline sandbox;
+it has been tested with reference-answer canaries, not yet run in a campaign.
+Preparation and fixture checks do not establish a model quality improvement.
 
 ## Models, datasets, and methods
 

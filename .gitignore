@@ -49,6 +49,7 @@ docs/training/*
 !docs/training/glossary.md
 !docs/training/autoresearch-campaign.md
 !docs/training/coding-benchmarks.md
+!docs/training/data-analysis-benchmarks.md
 
 # IDE
 .vscode/

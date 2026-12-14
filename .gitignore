@@ -114,6 +114,9 @@ tasks/
 .superpowers/
 WORKSTREAMS.md
 
+# Launch-video product frame: a capture of a real workspace, supplied locally
+launch-video/assets/current-workspace.png
+
 # Local test and agent scratch directories
 .tmp-*/
 

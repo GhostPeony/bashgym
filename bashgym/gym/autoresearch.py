@@ -1,9 +1,8 @@
 """
 AutoResearch — Automated Evolutionary Search
 
-Inspired by Karpathy's autoresearch: runs short experiments,
-evaluates them, keeps improvements, and iterates. A simple evolutionary
-search with a pluggable SearchSpace abstraction.
+Runs short experiments, evaluates them, keeps improvements, and iterates. A
+simple evolutionary search with a pluggable SearchSpace abstraction.
 
 The core pattern (mutate -> evaluate -> keep if better) is generic. The
 maintained built-in search space mutates TrainerConfig fields; callers may

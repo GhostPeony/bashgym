@@ -112,6 +112,10 @@ The campaign now has a [bounded coding benchmark path](training/coding-benchmark
 for pinned MBPP and HumanEval-style function completion, plus a small SFT runner
 using the existing trainer. This is separate from the authored repository-repair
 and tool-recovery tasks above; it does not yet certify a personal coding baseline.
+A sibling [data-analysis benchmark path](training/data-analysis-benchmarks.md)
+evaluates SmolDataEnvs tasks with the same evaluator ABI: the program runs offline
+against read-only, hash-verified data and is graded outside the sandbox. It has
+passed reference-answer canary runs; no campaign baseline has been recorded yet.
 The evaluator emits exact campaign, learner, suite, data and evaluator identities.
 A cached model needs an accepted immutable artifact receipt; observing its files
 or a working inference endpoint does not make it a selected training checkpoint.

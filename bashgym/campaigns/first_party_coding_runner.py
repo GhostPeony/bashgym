@@ -119,8 +119,12 @@ class LocalCompletion:
         self.model = self.tokenizer = None
 
     def __call__(self, prompt: str) -> str:
+        self._load()
+        return self._generate(self.tokenizer(prompt, return_tensors="pt", truncation=False))
+
+    def _load(self) -> None:
         import torch
-        from transformers import AutoModelForCausalLM, AutoTokenizer, set_seed
+        from transformers import AutoModelForCausalLM, AutoTokenizer
 
         config = self.config
         if self.model is None:
@@ -138,8 +142,14 @@ class LocalCompletion:
                 .to(config.device)
                 .eval()
             )
+
+    def _generate(self, inputs) -> str:
+        """Greedy, time-bounded continuation of already-tokenized inputs."""
+        import torch
+        from transformers import set_seed
+
+        config = self.config
         set_seed(config.seed)
-        inputs = self.tokenizer(prompt, return_tensors="pt", truncation=False)
         if inputs["input_ids"].shape[-1] > config.max_input_tokens:
             raise ValueError("coding_prompt_token_limit")
         inputs = {key: value.to(config.device) for key, value in inputs.items()}

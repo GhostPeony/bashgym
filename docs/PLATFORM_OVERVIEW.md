@@ -42,19 +42,19 @@ experiment engine and they do not choose hypotheses.
 
 ## Executable path
 
-| Responsibility          | Code                                                                                                              | What it does                                                                                                                               |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| Agent tools             | `bashgym/mcp/campaign_server.py`, `bashgym/cli.py`                                                                | Exposes preparation, state/wait, Start, iteration submission, family conclusions, and reports.                                             |
-| HTTP boundary           | `bashgym/api/campaign_routes.py`                                                                                  | Creates, starts, reads, mutates, and exports campaigns.                                                                                    |
-| Experiment rules        | `bashgym/campaigns/autoresearch.py`                                                                               | Requires a baseline, binds a candidate to the current reference, limits the declared change, records keep/discard, and applies stop rules. |
-| Proposal checks         | `bashgym/campaigns/proposals.py`                                                                                  | Checks stage shape, registered runtimes, recipe contracts, and code-lineage requirements.                                                  |
-| Stage scheduling        | `bashgym/campaigns/runtime.py`                                                                                    | Produces an evaluation-only baseline or candidate data-build, training, and evaluation actions.                                            |
-| Worker                  | `bashgym/campaigns/worker.py`, `worker_service.py`                                                                | Leases work, schedules and runs stages, reconciles restarts, and completes actions.                                                        |
-| Stage adapter           | `bashgym/campaigns/remote.py`                                                                                     | Runs pinned programs in the registered training environment and retains large datasets, logs, checkpoints, and evaluation files there.     |
-| Result ingestion        | `bashgym/campaigns/autoresearch_evidence.py`                                                                      | Verifies model, dataset, evaluator, attempt, and artifact lineage and commits the normalized evaluation result.                            |
-| Mechanical continuation | `bashgym/campaigns/autoresearch_loop.py`                                                                          | Ingests completed evaluations, retries mechanical failures, applies stop rules, or reports that agent judgment is required.                |
-| Agent projection        | `bashgym/campaigns/agent_brief.py`                                                                                | Projects the current objective, work, comparison, finding, next action, and resume identity.                                               |
-| Observation             | `frontend/src/components/training/AutoResearchControlRoom.tsx`, `frontend/src/components/canvas/CampaignNode.tsx` | Renders current work, history, evidence, and actions from the same campaign state.                                                         |
+| Responsibility          | Code                                                                                                                          | What it does                                                                                                                               |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| Agent tools             | `bashgym/mcp/campaign_server.py`, `bashgym/cli.py`                                                                            | Exposes preparation, state/wait, Start, iteration submission, family conclusions, and reports.                                             |
+| HTTP boundary           | `bashgym/api/campaign_routes.py`                                                                                              | Creates, starts, reads, mutates, and exports campaigns.                                                                                    |
+| Experiment rules        | `bashgym/campaigns/autoresearch.py`                                                                                           | Requires a baseline, binds a candidate to the current reference, limits the declared change, records keep/discard, and applies stop rules. |
+| Proposal checks         | `bashgym/campaigns/proposals.py`                                                                                              | Checks stage shape, registered runtimes, recipe contracts, and code-lineage requirements.                                                  |
+| Stage scheduling        | `bashgym/campaigns/runtime.py`                                                                                                | Produces an evaluation-only baseline or candidate data-build, training, and evaluation actions.                                            |
+| Worker                  | `bashgym/campaigns/worker.py`, `worker_service.py`                                                                            | Leases work, schedules and runs stages, reconciles restarts, and completes actions.                                                        |
+| Stage adapter           | `bashgym/campaigns/remote.py`                                                                                                 | Runs pinned programs in the registered training environment and retains large datasets, logs, checkpoints, and evaluation files there.     |
+| Result ingestion        | `bashgym/campaigns/autoresearch_evidence.py`                                                                                  | Verifies model, dataset, evaluator, attempt, and artifact lineage and commits the normalized evaluation result.                            |
+| Mechanical continuation | `bashgym/campaigns/autoresearch_loop.py`                                                                                      | Ingests completed evaluations, retries mechanical failures, applies stop rules, or reports that agent judgment is required.                |
+| Agent projection        | `bashgym/campaigns/agent_brief.py`                                                                                            | Projects the current objective, work, comparison, finding, next action, and resume identity.                                               |
+| Observation             | `frontend/src/components/autoresearch/AutoResearchControlRoom.tsx`, `frontend/src/components/terminal/nodes/CampaignNode.tsx` | Renders current work, history, evidence, and actions from the same campaign state.                                                         |
 
 ## Agent and BashGym responsibilities
 
@@ -109,8 +109,10 @@ candidate so that the comparison remains meaningful.
 
 ## Evaluation
 
-The campaign decision currently consumes the configured primary scalar metric
-from a completed, lineage-verified evaluation. BashGym also contains standalone
+The campaign decision consumes the configured primary metric and the configured
+protected metrics from a completed, lineage-verified evaluation. A candidate is
+kept when the primary metric improves by at least the minimum improvement and no
+protected metric regresses beyond its tolerance. BashGym also contains standalone
 evaluation code for holdouts, pass@k, bootstrap comparisons, reward-hacking
 canaries, spurious-reward analysis, and release gates. Those standalone checks
 are useful evidence, but they are not all wired into the campaign keep/discard
@@ -143,8 +145,9 @@ These are code boundaries, not roadmap labels:
 - The typed TMax recipe is an argument contract. It becomes real training only
   when an installed runner consumes it. The NeMo RL runner currently rejects
   the optional SFT composition.
-- Data Designer utilities can generate and validate candidate data, but the
-  legacy schema-search API is not the current AutoResearch data-build path.
+- A campaign data build can run an agent-authored Data Designer recipe through
+  an installed runner. `bashgym/gym/autoresearch.py` is an older in-process
+  search module and is not part of the campaign path.
 - DPPO launchers and several backend integrations produce plans or smoke
   evidence; they are not interchangeable with an executed campaign training
   stage.

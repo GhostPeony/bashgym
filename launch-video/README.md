@@ -16,4 +16,4 @@ Use `output/bashgym-launch-vo-only.mp4` as the picture-and-voice base, or replac
 
 ## Source assets
 
-The product frame is the current connected-workspace screenshot supplied for this production. Logo and node art are copied from `frontend/public/`. Older repository screenshots are intentionally not used in the render.
+The product frame is a connected-workspace screenshot that is not tracked in this repository. Save your own capture as `assets/current-workspace.png` before building; `render_video.py` stops with a missing-file error without it. Logo and node art are copied from `frontend/public/`. Older repository screenshots are intentionally not used in the render.

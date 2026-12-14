@@ -13,7 +13,8 @@ import tempfile
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from pathlib import Path, PurePosixPath
 
 from bashgym.arena.sandbox import SandboxConfig, is_dangerous_command
 from bashgym.environments.builder import (
@@ -77,16 +78,50 @@ def _validate_environment(spec: EnvironmentSpec) -> None:
         raise ValueError("coding episode timeouts must be positive")
 
 
+def _validate_read_only_mounts(mounts: Mapping[str, Path] | None) -> dict[str, Path]:
+    """Accept absolute container targets outside /workspace and real host directories."""
+    validated = {}
+    for target, source in (mounts or {}).items():
+        path = PurePosixPath(target)
+        if (
+            not path.is_absolute()
+            or path == PurePosixPath("/")
+            or ".." in path.parts
+            or str(path) != target
+            or path == PurePosixPath("/workspace")
+            or PurePosixPath("/workspace") in path.parents
+        ):
+            raise ValueError("read-only mount target must be an absolute path outside /workspace")
+        source = Path(source)
+        if source.is_symlink() or not source.is_dir():
+            raise ValueError("read-only mount source must be an existing, non-linked directory")
+        validated[target] = source.resolve()
+    return validated
+
+
 class DockerCodingEpisode:
     """One container and fresh workspace; every exit removes both."""
 
     def __init__(
-        self, spec: EnvironmentSpec, *, image: str, client=None, max_output_bytes: int = 16384
+        self,
+        spec: EnvironmentSpec,
+        *,
+        image: str,
+        client=None,
+        max_output_bytes: int = 16384,
+        memory_limit: str = "512m",
+        cpu_limit: float = 1.0,
+        read_only_mounts: Mapping[str, Path] | None = None,
     ):
         _validate_environment(spec)
         self.image = validate_pinned_image(image)
         if not 64 <= max_output_bytes <= 1024 * 1024:
             raise ValueError("output byte limit must be between 64 and 1048576")
+        if not isinstance(memory_limit, str) or not re.fullmatch(r"[1-9][0-9]*[mg]", memory_limit):
+            raise ValueError("memory limit must look like '512m' or '8g'")
+        if type(cpu_limit) not in (int, float) or not 0 < cpu_limit <= 64:
+            raise ValueError("CPU limit must be between 0 and 64")
+        self.read_only_mounts = _validate_read_only_mounts(read_only_mounts)
         self.spec = spec
         self.max_output_bytes = max_output_bytes
         self.client = client
@@ -96,8 +131,8 @@ class DockerCodingEpisode:
         self.dead = False
         self.config = SandboxConfig(
             image=image,
-            memory_limit="512m",
-            cpu_limit=1.0,
+            memory_limit=memory_limit,
+            cpu_limit=float(cpu_limit),
             network_mode="none",
             read_only_root=True,
             cap_add=[],
@@ -160,6 +195,8 @@ class DockerCodingEpisode:
                             read_only=True,
                         )
                     )
+            for target, source in sorted(self.read_only_mounts.items()):
+                mounts.append(Mount(target=target, source=str(source), type="bind", read_only=True))
             self.container = self.client.containers.create(
                 image=local_image.id,
                 name="bashgym-coding-" + uuid.uuid4().hex,

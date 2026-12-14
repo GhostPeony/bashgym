@@ -49,6 +49,7 @@ docs/training/*
 !docs/training/glossary.md
 !docs/training/autoresearch-campaign.md
 !docs/training/coding-benchmarks.md
+!docs/training/data-analysis-benchmarks.md
 
 # IDE
 .vscode/
@@ -112,6 +113,9 @@ tasks/
 .codex/
 .superpowers/
 WORKSTREAMS.md
+
+# Launch-video product frame: a capture of a real workspace, supplied locally
+launch-video/assets/current-workspace.png
 
 # Local test and agent scratch directories
 .tmp-*/

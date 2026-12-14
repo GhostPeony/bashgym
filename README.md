@@ -4,10 +4,11 @@ BashGym runs repeatable model-training and evaluation experiments through an
 AI coding agent.
 
 The researcher states an objective. Codex, Cursor, Claude, or another agent
-evaluates the starting model, inspects failures, changes one part of the data or
-training process, runs a candidate, compares it with the current reference, and
-continues while the evidence supports another experiment. BashGym executes and
-records those experiments so the loop can be inspected and resumed.
+evaluates the starting model, inspects failures, makes a declared change to the
+data or training process, runs a candidate, compares it with the current
+reference, and continues while the evidence supports another experiment.
+BashGym executes and records those experiments so the loop can be inspected and
+resumed.
 
 [![Interactive diagram of the BashGym AutoResearch loop](docs/assets/autoresearch-architecture.png)](https://ghostpeony.github.io/bashgym/autoresearch-architecture.html)
 
@@ -15,8 +16,6 @@ records those experiments so the loop can be inspected and resumed.
 explore the experiment loop, training methods, agent integrations, and
 baseline-versus-candidate comparisons. The same standalone page is also
 [included in the repository](docs/autoresearch-architecture.html) for offline use.
-
-<img width="1745" height="906" alt="BashGym experiment workspace" src="https://github.com/user-attachments/assets/3ba9430e-e910-4d74-8860-d9e4c88161d3" />
 
 ## AutoResearch loop
 
@@ -45,25 +44,47 @@ owns the experiment mechanics: model and dataset identity, stage scheduling,
 attempts, retries, evaluation records, candidate comparisons, stopping rules,
 and reports.
 
+A completed real result enters the record only through the evaluator's sealed
+output. The agent submits proposals but cannot record its own score, and keep or
+discard is computed from the rule fixed before Start.
+
 ## What an agent can do
 
-BashGym exposes a small research command surface:
+BashGym exposes a small research command surface under `bashgym research`:
 
-```text
-research prepare
-research onboard
-research state
-research wait
-research start
-research submit-iteration
-research conclude-family
-research report
-```
+| Command            | Purpose                                                                                               |
+| ------------------ | ----------------------------------------------------------------------------------------------------- |
+| `prepare`          | Resume guided preparation without starting compute.                                                   |
+| `onboard`          | Plan or apply one resumable setup contract; stops at `READY`.                                         |
+| `state`            | Read the objective, current experiment, latest comparison, finding, next action, and resume identity. |
+| `wait`             | Wait up to 55 seconds for durable progress or the next agent action.                                  |
+| `start`            | Start an explicitly prepared campaign.                                                                |
+| `submit-iteration` | Submit one baseline, candidate, or diagnostic iteration.                                              |
+| `failures`         | Compare bounded evaluator-authored failure categories.                                                |
+| `context`          | Collect bounded paper and repository citations for one proposal.                                      |
+| `clone-study`      | Prefill a new proposal from a persisted study and report the diff.                                    |
+| `conclude-family`  | Record an evidence-bound conclusion for one completed hypothesis family.                              |
+| `report`           | Request reproducible report artifacts.                                                                |
 
 The agent keeps using its native goal, plan, editor, terminal, browser, tasks,
-and subagents. `research state` returns the objective, current experiment,
-latest comparison, finding, next action, and resume identity. The agent uses
-that evidence to submit a baseline or one candidate change.
+and subagents. It uses the evidence from `research state` to submit a baseline
+or a candidate. A candidate is labeled `controlled` when it changes exactly one
+declared scientific path, or `exploratory` when it changes a declared bundle of
+2–16 paths.
+
+`research context` searches through Firecrawl: the local CLI when it is
+installed, otherwise the HTTP API when a key is configured. Retrieved sources
+inform a proposal; they are never evaluation evidence.
+
+Every command except `onboard` is also available as a `research_*` MCP tool from
+a stdio server:
+
+```bash
+python -m bashgym.mcp.campaign_server \
+  --workspace-id <workspace> \
+  --credential-ref <secret-store-key> \
+  --agent <agent-name>
+```
 
 Install the reviewed Agent Skills bundle for the host you use:
 
@@ -74,6 +95,9 @@ bashgym operator skills check --host codex
 # Claude Code
 bashgym operator skills install --host claude
 
+# Hermes
+bashgym operator skills install --host hermes
+
 # Project-local Agent Skills, including Cursor-compatible discovery
 bashgym operator skills install --host agents
 ```
@@ -83,20 +107,37 @@ planning tools.
 
 ## Browser and headless setup
 
-Install a release wheel containing the browser assets, then run
-`bashgym init --agent-host hermes` (or `codex` / `claude`) and
-`bashgym doctor --json`. The cream-and-pastel research studio provides setup,
-research authoring, logs, evidence and resume without Electron. Browser and
-skills share the same persisted preparation draft. Pair with the short-lived
-code shown by the CLI; the research agent's provider and learner checkpoint
-remain separate selections.
+The research studio is a browser interface served by the BashGym API. It does
+not need Electron. Its Home, Setup, Experiments, and Resources views cover
+preparation, proposal authoring, the experiment journal, evidence, and resume.
+
+No release wheel is published yet. Build one that includes the browser assets
+from a clone, using [uv](https://docs.astral.sh/uv/):
+
+```bash
+cd frontend
+npm ci
+npm run web:build
+cd ..
+uv build --wheel
+python -m pip install dist/bashgym-<version>-py3-none-any.whl
+
+bashgym init --agent-host codex   # or hermes, claude
+bashgym doctor --json
+```
+
+`init` reports a browser address and a short-lived, single-use pairing code.
+The browser and the skills share the same saved preparation draft. The research
+agent's provider and the learner checkpoint remain separate selections.
 
 See the [research studio guide](docs/RESEARCH_STUDIO.md) for readiness checks,
 optional NeMo Data Designer, installation boundaries and remaining live gates.
 The [bounded coding benchmark path](docs/training/coding-benchmarks.md) connects
 pinned function-completion evaluations and a small SFT intervention to the
-existing campaign worker. Preparation and fixture checks do not establish a
-model quality improvement.
+existing campaign worker. The [data-analysis benchmark path](docs/training/data-analysis-benchmarks.md)
+adds a SmolDataEnvs evaluator with hash-pinned task data and an offline sandbox;
+it has been tested with reference-answer canaries, not yet run in a campaign.
+Preparation and fixture checks do not establish a model quality improvement.
 
 ## Models, datasets, and methods
 
@@ -135,15 +176,18 @@ records that boundary.
 ## Evaluation and comparison
 
 Every candidate is evaluated against the same held-out suite used for the
-baseline. The campaign records the configured primary metric and the comparison
-with the current reference. Terminal and tool-using model studies can also use
-held-out task success, verifier pass rate, valid tool-call rate, recovery,
-pass@k, regression checks, and runtime or resource measurements.
+baseline. The keep/discard decision uses the configured primary metric and the
+protected metrics declared before Start.
 
-The Canvas and AutoResearch view show the same experiment state, including
-current work, history, metrics, failures, decisions, and artifact references.
-They are observation surfaces; the host agent still chooses the next
-scientific intervention.
+`bashgym/eval` also contains standalone utilities for held-out task success,
+pass@k, regression checks, and release gates. They produce evidence the agent
+can read. They are not all part of the campaign keep/discard decision.
+
+The Canvas, the AutoResearch view, and the research studio render the same
+campaign state, including current work, history, metrics, failures, decisions,
+and artifact references. The studio's proposal editor submits through the same
+validated route the agent uses. None of these views selects the next
+experiment.
 
 ## Install
 
@@ -250,6 +294,8 @@ bashgym research state \
 
 bashgym research wait --help
 bashgym research submit-iteration --help
+bashgym research failures --help
+bashgym research clone-study --help
 bashgym research conclude-family --help
 bashgym research report --help
 ```
@@ -293,18 +339,42 @@ bashgym training plan --help
 bashgym training start --help
 ```
 
+## Other parts of the repository
+
+AutoResearch is one subsystem. The repository also contains the code that
+produces its inputs and the tools for work outside a campaign:
+
+| Area               | Code                                                                                                                                                                                                  | Entry point            |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- |
+| Trace capture      | `bashgym/trace_capture/`: capture adapters for Claude Code, Codex, Copilot CLI, Gemini CLI, and OpenCode; history importers for Claude Code, Copilot, Gemini, OpenCode, ChatGPT, Hermes, and MCP logs | API and desktop app    |
+| Data generation    | `bashgym/factory/`: trace processing and Data Designer pipelines                                                                                                                                      | `bashgym designer`     |
+| Direct training    | `bashgym/gym/`: one known model, dataset, and recipe                                                                                                                                                  | `bashgym training`     |
+| Executable tasks   | `bashgym/environments/`: sandboxed coding tasks and NeMo Gym bundle export                                                                                                                            | `bashgym environments` |
+| Experiment history | `bashgym/ledger/`: project-isolated record of training and evaluation runs                                                                                                                            | `bashgym ledger`       |
+| Compute planning   | `bashgym/compute/`: dry-run planning for local, SSH, and cloud GPU targets                                                                                                                            | `bashgym compute`      |
+
+Run `bashgym manifest` for the full agent-readable command map.
+
 ## Current architecture boundaries
 
-- Durable campaigns currently execute registered SSH stage programs. The
-  direct trainer is a separate execution path.
+- Real campaign stages (data build, training, and evaluation) run as pinned
+  programs through the registered SSH stage adapter. A deterministic `fake`
+  executor exists for wiring tests. Other executor kinds can register through
+  the `bashgym.campaign_executors` entry-point group for worker dispatch, but
+  proposal validation accepts only built-in kinds today. The direct trainer is
+  a separate execution path.
 - BashGym does not contain a second resident planner that invents hypotheses;
   the connected coding agent performs that reasoning.
 - Campaign keep/discard requires the configured primary metric to clear its
   improvement threshold and every configured protected metric to remain within
   its allowed regression. Informational regressions and standalone diagnostics
   remain visible to the agent but are not silently converted into hard gates.
-- Data Designer utilities generate and validate candidate data, but the hidden
-  legacy schema-search API is not the current campaign data-build path.
+- A campaign data build can run an agent-authored Data Designer recipe through
+  an installed runner. `bashgym/gym/autoresearch.py` is an older in-process
+  search module and is not part of the campaign path.
+- `tests/campaigns/test_autoresearch_discovery_loop.py` exercises scheduling,
+  evaluation, comparison, repetition, stopping, and reporting with the `fake`
+  executor. It is orchestration evidence, not evidence that a model improved.
 - Planning and smoke commands prove a contract or integration path, not model
   improvement.
 
@@ -314,15 +384,21 @@ the current simplification priorities.
 ## Documentation
 
 - [Architecture](docs/PLATFORM_OVERVIEW.md) — executable components, boundaries, and data flow.
-- [Getting started](docs/GETTING_STARTED.md) — first direct training workflow.
+- [Getting started](docs/GETTING_STARTED.md) — install, then the AutoResearch and direct-training paths.
+- [Research studio](docs/RESEARCH_STUDIO.md) — browser setup, readiness checks, and open live-validation gates.
+- [AutoResearch campaigns](docs/training/autoresearch-campaign.md) — exact preparation, iteration, resume, and report commands.
+- [Coding benchmarks](docs/training/coding-benchmarks.md) — pinned function-completion evaluation and a bounded SFT runner.
+- [Data-analysis benchmarks](docs/training/data-analysis-benchmarks.md) — SmolDataEnvs evaluation in an offline sandbox.
 - [Training data](docs/TRAINING_DATA_GUIDE.md) — formats, curation, traces, and generated data.
 - [Training strategy](docs/training/strategy-guide.md) — SFT, DPO, GRPO/RLVR, distillation, and evaluation requirements.
-- [AutoResearch campaigns](docs/training/autoresearch-campaign.md) — exact preparation, iteration, resume, and report commands.
 - [Metrics runbook](docs/training/metrics-runbook.md) — interpret losses, rewards, pass@k, and regressions.
 - [Frontend design](docs/FRONTEND_DESIGN_GUIDELINES.md) — UI tokens and component patterns.
 
-Specialist references cover the TMax terminal-RL recipe, session distillation,
-world-model diagnostics, and the training glossary under `docs/training/`.
+Specialist references:
+[TMax terminal-RL recipe](docs/training/tmax-terminal-rl-recipe.md),
+[session distillation](docs/training/session-distillation.md),
+[world-model diagnostics](docs/training/world-models.md), and the
+[training glossary](docs/training/glossary.md).
 
 ## Project structure
 
@@ -330,21 +406,28 @@ world-model diagnostics, and the training glossary under `docs/training/`.
 bashgym/
   api/                 FastAPI routes and request boundaries
   campaigns/           AutoResearch state, scheduling, workers, evidence, reports
+  datasets/            dataset validation, decontamination, and benchmark preparation
+  environments/        sandboxed executable tasks and graders
   eval/                held-out, pass@k, regression, and release evaluation
   factory/             trace processing and data generation
   gym/                 direct SFT, DPO, GRPO/RLVR, and distillation training
+  ledger/              project-isolated experiment history
   mcp/                 agent-facing research tools
   preferences/         preference and reward-data validation
+  trace_capture/       agent session capture and history importers
 frontend/
-  src/components/      Canvas, AutoResearch, training, data, and evaluation views
+  src/components/      Canvas, AutoResearch, research studio, training, data, and evaluation views
 assistant/workspace/skills/
                        portable BashGym Agent Skills
+sandbox-images/        Dockerfile for the offline data-analysis sandbox
+examples/              small AutoResearch smoke inputs
 tests/                 unit and integration tests
 ```
 
 ## Development
 
 ```bash
+python -m pip install -e ".[dev]"
 python -m pytest -q
 python -m ruff check bashgym tests
 python -m black --check bashgym tests

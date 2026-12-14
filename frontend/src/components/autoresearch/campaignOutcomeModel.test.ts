@@ -234,3 +234,56 @@ test('does not call incomparable or missing evaluation evidence a success', () =
   assert.equal(model.verdict, 'pending')
   assert.equal(model.verdictLabel, 'Comparison not valid')
 })
+
+test('does not reuse a baseline evaluation for a crashed AutoResearch candidate', () => {
+  const detail = outcomeDetail()
+  const project = detail.ledger!.projects[0]!
+  // Durable outcome evidence identifies this evaluation as the baseline even
+  // when its legacy ledger run has the generic evaluation kind.
+  project.runs = [{ ...project.runs[0]!, run_kind: 'evaluation' }]
+  project.evaluations = [project.evaluations[0]!]
+  const autoresearch = detail.ledger!.autoresearch!
+  const candidate = autoresearch.outcomes[1]!
+  candidate.result.outcome = 'crashed'
+  candidate.result.metric_value = null
+  candidate.result.evidence_references = []
+  candidate.decision.decision = 'crash'
+  candidate.decision.eligible_for_best = false
+  autoresearch.state.latest_decision = 'crash'
+  autoresearch.state.best_proposal_id = autoresearch.outcomes[0]!.result.proposal_id
+  detail.lossByAttempt = {}
+
+  const model = projectCampaignOutcome(detail)
+  assert.ok(model)
+  assert.equal(model.baselineEvaluationId, project.evaluations[0]!.evaluation_result_id)
+  assert.equal(model.candidateEvaluationId, null)
+  assert.equal(model.sameEvaluationSuite, null)
+  assert.equal(model.decision, 'crash')
+  assert.equal(model.verdict, 'not_improved')
+  assert.equal(model.metrics[0]!.baseline, 0.078125)
+  assert.ok(model.metrics.every((metric) => metric.candidate === null && metric.delta === null))
+})
+
+test('keeps ledger-only baseline and candidate comparisons without AutoResearch outcomes', () => {
+  const detail = outcomeDetail()
+  detail.ledger!.autoresearch = null
+  const model = projectCampaignOutcome(detail)
+  assert.ok(model)
+  assert.equal(model.baselineEvaluationId, 'evaluation-baseline-fixed64-qwen35-run1')
+  assert.equal(model.candidateEvaluationId, 'evaluation-candidate-lora-160-qwen35-run1')
+  assert.equal(model.sameEvaluationSuite, true)
+  assert.deepEqual(
+    [model.metrics[0]!.baseline, model.metrics[0]!.candidate, model.metrics[0]!.delta],
+    [0.078125, 0.65625, 0.578125]
+  )
+})
+
+test('keeps the ledger candidate while the AutoResearch projection has no recorded outcomes', () => {
+  const detail = outcomeDetail()
+  detail.ledger!.autoresearch!.outcomes = []
+  const model = projectCampaignOutcome(detail)
+  assert.ok(model)
+  assert.equal(model.baselineEvaluationId, 'evaluation-baseline-fixed64-qwen35-run1')
+  assert.equal(model.candidateEvaluationId, 'evaluation-candidate-lora-160-qwen35-run1')
+  assert.equal(model.sameEvaluationSuite, true)
+})

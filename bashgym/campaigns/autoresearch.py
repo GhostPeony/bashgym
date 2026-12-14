@@ -46,6 +46,7 @@ from bashgym.campaigns.contracts import (
     TargetModelContract,
     canonical_hash,
     utc_now,
+    validated_identifier,
 )
 from bashgym.campaigns.diagnostic_actions import AutoResearchDiagnosticRecipe
 from bashgym.campaigns.failure_classification import NON_SCIENTIFIC_FAILURE_CLASSES
@@ -491,14 +492,16 @@ class AutoResearchResult(FrozenContractModel):
         return canonical_hash(self.model_dump(mode="json", exclude={"recorded_at"}))
 
     def digest_matches(self, digest: str) -> bool:
-        """Accept this result's digest, or the one written before failure_class existed."""
+        """Match current or historical digests with absent default-only additions."""
 
-        if digest == self.result_digest:
-            return True
-        if self.failure_class is not None:
-            return False
-        return digest == canonical_hash(
-            self.model_dump(mode="json", exclude={"recorded_at", "failure_class"})
+        exclusions = [{"recorded_at"}]
+        if self.failure_class is None:
+            exclusions += [fields | {"failure_class"} for fields in exclusions]
+        if not self.metrics:
+            exclusions += [fields | {"metrics"} for fields in exclusions]
+        return any(
+            digest == canonical_hash(self.model_dump(mode="json", exclude=fields))
+            for fields in exclusions
         )
 
 
@@ -978,9 +981,17 @@ class AutoResearchRepository(CampaignRuntimeRepository):
                 (spec.workspace_id, spec.campaign_id),
             ).fetchone()
             if existing is not None:
-                if existing["spec_digest"] != spec.spec_digest:
+                stored_payload = json.loads(existing["spec_json"])
+                stored = AutoResearchCampaignSpec.model_validate(stored_payload)
+                original_digest = canonical_hash(
+                    {key: value for key, value in stored_payload.items() if key != "created_at"}
+                )
+                if (
+                    original_digest != existing["spec_digest"]
+                    or stored.spec_digest != spec.spec_digest
+                ):
                     raise AutoResearchConflictError("autoresearch_spec_already_exists")
-                return AutoResearchCampaignSpec.model_validate_json(existing["spec_json"])
+                return stored
             connection.execute(
                 """
                 INSERT INTO autoresearch_campaign_specs(
@@ -2052,7 +2063,7 @@ class AutoResearchCampaignCore:
         elif campaign.status in TERMINAL_CAMPAIGN_STATES:
             next_action, reason = (
                 AutoResearchNextAction.STOP,
-                (campaign.stop_reason or f"campaign_{campaign.status.value}"),
+                (validated_identifier(campaign.stop_reason) or f"campaign_{campaign.status.value}"),
             )
         elif campaign.status != CampaignStatus.ACTIVE:
             next_action, reason = (

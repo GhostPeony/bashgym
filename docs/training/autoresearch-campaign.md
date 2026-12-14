@@ -700,6 +700,124 @@ sealed result before recording a real metric. If an execution target cannot
 preserve resident outputs, its adapter must provide an equivalent verified
 artifact contract; the proposal itself cannot invent one.
 
+## Recovering an interrupted experiment loop
+
+Recovery preserves the baseline, hypothesis, candidate, fixed evaluation suite,
+and KEEP/DISCARD history. It repairs execution state; it does not select another
+experiment or grant permission to start one. Paused work remains resumable only
+through the existing explicit Start/resume authorization.
+
+### Recover an approved launcher after source drift
+
+A registered stage binds exact script bytes by SHA-256. Updating a source checkout
+can change the file at its registered path and prevent worker initialization.
+Do not approve new bytes merely to clear that error: historical attempts bind
+the existing profile digest and executor contract.
+
+Recover the reviewed bytes from the original artifact or Git blob, verify the
+expected digest against the existing registration, then capture them locally:
+
+```sh
+bashgym campaign capture-script --profile-id "$PROFILE_ID" --stage "$STAGE" --source "$REVIEWED_SOURCE" --json
+```
+
+The command reads the installation's worker configuration and writes an immutable,
+content-addressed script capture under its configured state directory. It requires
+one exact profile/stage match and the previously approved digest. It does not
+rewrite the profile, logical script path, profile digest, manifest, or attempt.
+An identical capture is an idempotent replay. Different bytes or a damaged existing
+capture fail validation; recovery never silently replaces a capture.
+
+Profile validation and the remote request builder both resolve the captured bytes.
+The original filename is retained for the launch ABI, even when the original
+checkout file has moved or disappeared. The configured worker state directory
+controls lookup, including standalone workers launched with an explicit config.
+Input files retain their existing hash checks. This operation does not approve a
+new script revision or recover missing datasets. Restart the owned worker after
+validation so it reloads the reviewed configuration.
+
+### Settle cancellation without launching work
+
+The controller checks durable cancellation state on each work tick, even when
+reconciliation observes another campaign's running or uncertain remote work.
+There are four paths:
+
+- A cancelling campaign with no unfinished actions/attempts and no outstanding
+  reservations becomes cancelled. Completed results and their evidence remain
+  unchanged. Nonterminal studies become cancelled.
+- An initial scheduled attempt with no execution history can receive a signed
+  controller cancellation receipt without invoking its executor. The same
+  transaction fences the attempt, persists terminal records, releases its budget
+  reservation, and clears active campaign pointers. Actual compute usage is zero.
+- An unlaunched retry can be cancelled only when every earlier attempt has
+  matching terminal evidence, artifact metadata, and settled reservations. Its
+  prior expired fence or exact prelaunch deferral must be accounted for. Earlier
+  charges remain unchanged, including valid historical full-reservation bookings.
+- A capacity-deferred attempt can take that path only when its latest controller
+  event proves prelaunch deferral for the exact expired lease generation and
+  timestamp. The new receipt uses a higher generation. Missing or contradictory
+  proof leaves the attempt untouched for investigation.
+
+Running, previously launched, or ambiguous work continues through the existing
+executor discovery and reconciliation path. A missing remote database row alone
+is not proof that execution never started. Unknown reservations are not released
+by a blanket repair. If receipt creation or verification fails, the transaction
+rolls back the cancellation claim and accounting changes, allowing a successor to
+retry. Repeated successful ticks do not duplicate settlement or cancellation
+history. Failed attempts retain their sealed evidence and measured usage; they
+are not reclassified as scientific DISCARD results.
+
+Historical seals are verified against the original signed payload before new
+optional fields receive defaults. Remote receipt reconstruction must match the
+exact stored envelope digest. Duplicate submissions may omit only the known
+empty/default fields added later; nondefault policy, metric, or failure changes
+remain conflicts. Recovery does not rewrite signatures, contract hashes, decisions,
+or recorded cost. Older reservation-based bookings remain booked costs, with
+measured usage retained separately in the original settlement evidence. Report
+exports are immutable snapshots; create a fresh report after lifecycle repair
+rather than overwriting an older report that described an active campaign.
+
+Human-readable stop reasons remain stored on the campaign. Research projections
+use a valid machine reason code, falling back to the terminal campaign status
+when the original reason is prose. Cancelled campaigns with no evaluation remain
+visible as stopped with no baseline or scientific decision.
+
+### Operational recovery sequence
+
+1. Stop the affected campaign worker through its registered service controls.
+   Record API/worker versions, state-root identities, campaign versions, action
+   and attempt identities, lease generations, reservations, and artifact hashes.
+   Keep this deployment inventory in private notes.
+2. Make a consistent SQLite backup with its configuration and referenced evidence
+   before repair. Preserve original contracts and migration history. Never edit
+   migration checksums to force an incompatible database to open. If a separate
+   state copy is needed, initialize it with the reviewed public schema, verify
+   every shared record and foreign key, and preserve the source unchanged.
+3. Validate all registered materials; capture exact approved launcher bytes if
+   necessary. Keep service startup disabled while investigating active work.
+4. Read fresh campaign versions and use authenticated, idempotent pause
+   transitions for resumable work. Confirm there are no unintentionally active
+   campaigns before restarting the controller. Cancellation requests are settled
+   through the controller rules above, without manual status or budget edits.
+5. Recheck campaigns, studies, actions, attempts, leases, reservations, sealed
+   manifests, artifact metadata, evaluation identities, and ledger decisions.
+   A terminal campaign must not conceal an unfinished attempt. Every accounting
+   change must point to its original evidence or the new cancellation receipt.
+6. Start the registered worker and API against the same verified state root.
+   Confirm fresh, advancing controller heartbeats and valid materials after a
+   restart. Keep unrelated inference services unchanged.
+7. Read the existing research UI projections and report/export surfaces. Compare
+   their statuses, baseline/candidate metrics, evaluation suite, decisions, and
+   evidence IDs with the persisted records. No recovery step starts an experiment.
+
+The disposable loop test cited below covers baseline evaluation, candidate
+execution, fixed-suite KEEP/DISCARD comparison, the next iteration, restart, and
+report export. Additional closeout coverage is in
+[test_cancellation_closeout.py](../../tests/campaigns/test_cancellation_closeout.py),
+[test_registered_material_worker.py](../../tests/campaigns/test_registered_material_worker.py),
+and [the capture command test](../../tests/cli/test_registered_materials.py).
+These fixtures prove execution and reporting behavior, not model quality.
+
 ## Observation UI
 
 The AutoResearch canvas and campaign view observe the same experiment record

@@ -255,7 +255,7 @@ export function projectCampaignOutcome(
       evaluations,
       candidateOutcome,
       detail.snapshot?.candidate?.latest_comparable_evaluation_id
-    ) || candidateLedgerEvaluation(detail)
+    ) || (outcomes.length ? undefined : candidateLedgerEvaluation(detail))
   const baselineMetrics = outcomeMetrics(baselineEvaluation, baselineOutcome)
   const candidateMetrics = outcomeMetrics(candidateEvaluation, candidateOutcome)
   const loss = projectLoss(detail, candidateOutcome)

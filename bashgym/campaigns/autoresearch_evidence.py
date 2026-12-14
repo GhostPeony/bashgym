@@ -407,7 +407,9 @@ class SealedEvaluationReader:
             else:
                 if sealed_directory is not None or not attempt.sealed_result_uri:
                     raise ValueError("remote seal reference is invalid")
-                envelope = self.sealer.envelope_bytes(remote_manifest)
+                envelope = self.sealer.envelope_bytes_for_reference(
+                    remote_manifest, attempt.sealed_result_uri
+                )
                 manifest = self.sealer.verify_envelope_bytes(envelope, **expected_seal_identity)
                 prefix = (
                     f"bashgym-remote-seal://{manifest.compute_profile_id}/"
@@ -1047,7 +1049,12 @@ class CampaignEvaluationProjector:
                 training_manifest = self.repository.get_attempt_result_manifest(
                     workspace_id, training_attempt.attempt_id
                 )
-                training_envelope = self.reader.sealer.envelope_bytes(training_manifest)
+                try:
+                    training_envelope = self.reader.sealer.envelope_bytes_for_reference(
+                        training_manifest, training_attempt.sealed_result_uri
+                    )
+                except ArtifactSealError:
+                    self._invariant("autoresearch_training_seal_invalid")
                 training_prefix = (
                     f"bashgym-remote-seal://{source.compute_profile_id}/"
                     f"{training_attempt.attempt_id}/sha256/"

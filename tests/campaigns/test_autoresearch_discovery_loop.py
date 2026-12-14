@@ -1182,3 +1182,39 @@ def test_start_to_branched_candidate_decisions_stops_and_exports_without_compute
     assert damaged_experiments[3]["data"]["dataset_version_id"] == (
         generated_dataset_versions[0]["dataset_version_id"]
     )
+
+
+class _StopScenario(BaseException):
+    """Ends the discovery scenario once the tick under test has returned."""
+
+
+def test_changed_training_manifest_is_recorded_as_an_invalid_evaluation(tmp_path, monkeypatch):
+    statuses: list[str] = []
+    original_tick = AutoResearchLoopCoordinator.tick
+
+    def tick_with_changed_training_manifest(self, *, now=None):
+        completed = self._next_completed_evaluation()
+        if completed is None:
+            return original_tick(self, now=now)
+        evaluation = self.repository.get_attempt(completed["workspace_id"], completed["attempt_id"])
+        source = evaluation.executor.get("remote_resident_model")
+        if source is None:
+            return original_tick(self, now=now)
+        stored_manifest = self.repository.get_attempt_result_manifest
+
+        def changed_manifest(workspace_id, attempt_id):
+            sealed = stored_manifest(workspace_id, attempt_id)
+            if attempt_id != source["attempt_id"]:
+                return sealed
+            return sealed.model_copy(update={"exit_reason": "changed-after-sealing"})
+
+        monkeypatch.setattr(self.repository, "get_attempt_result_manifest", changed_manifest)
+        statuses.append(original_tick(self, now=now).status)
+        raise _StopScenario
+
+    monkeypatch.setattr(AutoResearchLoopCoordinator, "tick", tick_with_changed_training_manifest)
+
+    with pytest.raises(_StopScenario):
+        test_start_to_branched_candidate_decisions_stops_and_exports_without_compute(tmp_path)
+
+    assert statuses == ["invalid_evaluation_recorded"]

@@ -4226,6 +4226,21 @@ def cmd_campaign_sync_autoresearch_registry(args: argparse.Namespace) -> int:
 _CAMPAIGN_LOCAL_IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$")
 
 
+def cmd_campaign_capture_script(args: argparse.Namespace) -> int:
+    """Recover the exact bytes of an existing approved launcher."""
+    from bashgym.campaigns.contracts import StageKind
+    from bashgym.campaigns.registered_materials import capture_registered_script
+    from bashgym.config import get_bashgym_dir
+
+    receipt = capture_registered_script(
+        get_bashgym_dir() / "campaigns" / "worker-config.v1.json",
+        args.profile_id,
+        StageKind(args.stage),
+        Path(args.source),
+    )
+    return _emit({"ok": True, **receipt}, as_json=bool(args.json))
+
+
 def cmd_campaign_provision_local_operator(args: argparse.Namespace) -> int:
     """Provision one local human credential without exposing its raw token."""
 
@@ -5741,6 +5756,16 @@ def build_parser() -> argparse.ArgumentParser:
         parents=[json_parent],
     )
     campaign_sub = campaign.add_subparsers(dest="campaign_command", required=True)
+
+    capture_script = campaign_sub.add_parser(
+        "capture-script",
+        help="Capture exact previously approved launcher bytes without changing its registration",
+        parents=[json_parent],
+    )
+    capture_script.add_argument("--profile-id", required=True)
+    capture_script.add_argument("--stage", required=True)
+    capture_script.add_argument("--source", required=True)
+    capture_script.set_defaults(func=cmd_campaign_capture_script)
 
     campaign_operator = campaign_sub.add_parser(
         "provision-local-operator",

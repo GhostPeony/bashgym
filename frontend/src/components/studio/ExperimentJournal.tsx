@@ -159,9 +159,15 @@ export function ExperimentJournal({
           <span className="studio-step">05</span>
           <h2>Decision</h2>
         </div>
-        <h3>{outcome?.decision || 'Keep, discard, or investigate further.'}</h3>
+        <h3>
+          {outcome?.decision ||
+            detail?.ledger?.autoresearch?.state.latest_decision ||
+            'Keep, discard, or investigate further.'}
+        </h3>
         <p>
           {outcome?.lifecycleReason ||
+            detail?.ledger?.autoresearch?.state.reason_code ||
+            detail?.campaign.stop_reason ||
             'The recorded decision and its evidence will close this experiment. Human review remains below when a decision needs you.'}
         </p>
       </section>

@@ -417,8 +417,7 @@ class CampaignRuntimeRepository(CampaignRepository):
         self._require_initialized()
         with self._connection() as connection:
             rows = connection.execute(
-                self._attempt_select()
-                + """
+                self._attempt_select() + """
                 WHERE a.workspace_id = ? AND a.campaign_id = ?
                 ORDER BY t.created_at, t.attempt_id
                 """,
@@ -1673,8 +1672,7 @@ class CampaignRuntimeRepository(CampaignRepository):
         self._require_initialized()
         with self._connection() as connection:
             row = connection.execute(
-                self._attempt_select()
-                + """
+                self._attempt_select() + """
                 WHERE a.workspace_id = ? AND a.result_key = ? AND a.action_id != ?
                   AND a.stage_kind = ?
                   AND a.status = ? AND t.status = ? AND t.result_json IS NOT NULL
@@ -1724,8 +1722,7 @@ class CampaignRuntimeRepository(CampaignRepository):
         self._require_initialized()
         with self._connection() as connection:
             row = connection.execute(
-                self._attempt_select()
-                + """
+                self._attempt_select() + """
                 WHERE t.workspace_id = ? AND t.attempt_id = ?
                   AND a.status = ? AND t.status = ?
                 """,
@@ -1880,8 +1877,7 @@ class CampaignRuntimeRepository(CampaignRepository):
         self._require_initialized()
         with self._connection() as connection:
             row = connection.execute(
-                self._attempt_select()
-                + """
+                self._attempt_select() + """
                 WHERE a.workspace_id = ? AND a.campaign_id = ? AND a.study_id = ?
                   AND a.stage_kind = ? AND a.status = ? AND t.status = ?
                   AND t.result_json IS NOT NULL
@@ -1987,8 +1983,7 @@ class CampaignRuntimeRepository(CampaignRepository):
         self._require_initialized()
         with self._connection() as connection:
             row = connection.execute(
-                self._attempt_select()
-                + """
+                self._attempt_select() + """
                 WHERE a.workspace_id = ? AND a.campaign_id = ? AND a.study_id = ?
                   AND a.stage_index = ? AND a.stage_kind = ?
                   AND a.status = ? AND t.status = ?
@@ -2289,8 +2284,7 @@ class CampaignRuntimeRepository(CampaignRepository):
         self._require_initialized()
         with self._connection() as connection:
             row = connection.execute(
-                self._attempt_select()
-                + """
+                self._attempt_select() + """
                 WHERE a.workspace_id = ? AND a.campaign_id = ? AND a.study_id = ?
                   AND a.stage_index = ? AND a.stage_kind = ?
                   AND a.status = ? AND t.status = ?
@@ -2378,8 +2372,7 @@ class CampaignRuntimeRepository(CampaignRepository):
         self._require_initialized()
         with self._connection() as connection:
             row = connection.execute(
-                self._attempt_select()
-                + """
+                self._attempt_select() + """
                 WHERE a.workspace_id = ? AND a.campaign_id = ? AND a.study_id = ?
                   AND a.stage_index = ? AND a.stage_kind = ?
                   AND a.status = ? AND t.status = ?
@@ -2475,8 +2468,7 @@ class CampaignRuntimeRepository(CampaignRepository):
                 raise RecordNotFoundError("development evaluation action not found")
             source_index = int(evaluation["stage_index"]) - 1
             row = connection.execute(
-                self._attempt_select()
-                + """
+                self._attempt_select() + """
                 WHERE a.workspace_id = ? AND a.campaign_id = ? AND a.study_id = ?
                   AND a.stage_index = ? AND a.stage_kind = ?
                   AND a.status = ? AND t.status = ?
@@ -3448,8 +3440,7 @@ class CampaignRuntimeRepository(CampaignRepository):
         with self._connection(immediate=True) as connection:
             self._require_leader(connection, leader, claimed_at)
             row = connection.execute(
-                self._attempt_select()
-                + """
+                self._attempt_select() + """
                   JOIN campaigns c ON c.workspace_id = a.workspace_id AND c.campaign_id = a.campaign_id
                   WHERE a.status = ? AND t.status = ? AND c.status = ?
                   ORDER BY a.created_at, a.action_id LIMIT 1

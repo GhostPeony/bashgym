@@ -88,3 +88,14 @@ def test_missing_capture_does_not_approve_source_drift(tmp_path, monkeypatch):
     profile.stages[0].script_path.write_text("unapproved")
     with pytest.raises(ValueError, match="hash mismatch"):
         profile.verify_materials()
+
+
+def test_material_root_binding_does_not_change_profile_equality(tmp_path):
+    profile = approved_profile(tmp_path)
+    bound = ApprovedRemoteExecutorProfile.model_validate(
+        profile.model_dump(mode="python"), context={"material_root": tmp_path / "state"}
+    )
+
+    assert bound.stages[0]._material_root == (tmp_path / "state").resolve()
+    assert profile.stages[0]._material_root is None
+    assert bound == profile

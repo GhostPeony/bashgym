@@ -1056,8 +1056,7 @@ class AutoResearchRepository(CampaignRuntimeRepository):
         self.get_study(workspace_id, campaign_id, study_id)
         with self._connection() as connection:
             rows = connection.execute(
-                self._attempt_select()
-                + """
+                self._attempt_select() + """
                   WHERE a.workspace_id = ? AND a.campaign_id = ? AND a.study_id = ?
                   ORDER BY a.stage_index, a.action_id, t.attempt_number
                   """,

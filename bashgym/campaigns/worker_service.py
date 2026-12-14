@@ -180,9 +180,11 @@ class WorkerRunConfig(BaseModel):
             return value
         return tuple(
             ApprovedRemoteExecutorProfile.model_validate(
-                profile.model_dump(mode="python")
-                if isinstance(profile, ApprovedRemoteExecutorProfile)
-                else profile,
+                (
+                    profile.model_dump(mode="python")
+                    if isinstance(profile, ApprovedRemoteExecutorProfile)
+                    else profile
+                ),
                 context={"material_root": root},
             )
             for profile in value

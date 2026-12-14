@@ -1125,6 +1125,13 @@ class PinnedRemoteStageProfile(FrozenContractModel):
             if _sha256_file(path) != self.input_sha256[path.name]:
                 raise ValueError("approved input file hash mismatch")
 
+    def __eq__(self, other: object) -> bool:
+        """Compare contract fields; the material root is a local resolution binding."""
+
+        if not isinstance(other, PinnedRemoteStageProfile):
+            return NotImplemented
+        return type(self) is type(other) and self.model_dump() == other.model_dump()
+
 
 class ApprovedRemoteExecutorProfile(FrozenContractModel):
     """Protected worker profile that owns SSH authority and pinned launch material."""
@@ -2629,19 +2636,14 @@ def inspect_model(path, model_id, revision):
 """
 
 
-_REMOTE_MODEL_REGISTER_SCRIPT = (
-    _REMOTE_MODEL_INSPECTION_SCRIPT
-    + """\
+_REMOTE_MODEL_REGISTER_SCRIPT = _REMOTE_MODEL_INSPECTION_SCRIPT + """\
 path, model_id, revision = sys.argv[1:]
 receipt = inspect_model(path, model_id, revision)
 print(json.dumps(receipt, sort_keys=True, separators=(",", ":")))
 """
-)
 
 
-_REMOTE_MODEL_ACQUIRE_SCRIPT = (
-    _REMOTE_MODEL_INSPECTION_SCRIPT
-    + """\
+_REMOTE_MODEL_ACQUIRE_SCRIPT = _REMOTE_MODEL_INSPECTION_SCRIPT + """\
 import os
 
 path, model_id, revision, auth_env, request_digest = sys.argv[1:]
@@ -2696,7 +2698,6 @@ else:
     os.rename(partial, destination)
 print(json.dumps(receipt, sort_keys=True, separators=(",", ":")))
 """
-)
 
 
 def _remote_model_registration_command(request: RemoteModelRegistrationRequest) -> str:

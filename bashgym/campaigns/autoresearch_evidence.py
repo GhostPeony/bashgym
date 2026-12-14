@@ -1060,7 +1060,9 @@ class CampaignEvaluationProjector:
                     training_prefix
                 ) or hashlib.sha256(
                     training_envelope
-                ).hexdigest() != training_attempt.sealed_result_uri.removeprefix(training_prefix):
+                ).hexdigest() != training_attempt.sealed_result_uri.removeprefix(
+                    training_prefix
+                ):
                     self._invariant("autoresearch_training_seal_invalid")
                 evaluated_model_digest = source.model_digest
                 model_source_uri = (

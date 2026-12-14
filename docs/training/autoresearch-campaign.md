@@ -717,9 +717,9 @@ the existing profile digest and executor contract.
 Recover the reviewed bytes from the original artifact or Git blob, verify the
 expected digest against the existing registration, then capture them locally:
 
-~~~sh
+```sh
 bashgym campaign capture-script --profile-id "$PROFILE_ID" --stage "$STAGE" --source "$REVIEWED_SOURCE" --json
-~~~
+```
 
 The command reads the installation's worker configuration and writes an immutable,
 content-addressed script capture under its configured state directory. It requires

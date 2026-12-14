@@ -1049,9 +1049,12 @@ class CampaignEvaluationProjector:
                 training_manifest = self.repository.get_attempt_result_manifest(
                     workspace_id, training_attempt.attempt_id
                 )
-                training_envelope = self.reader.sealer.envelope_bytes_for_reference(
-                    training_manifest, training_attempt.sealed_result_uri
-                )
+                try:
+                    training_envelope = self.reader.sealer.envelope_bytes_for_reference(
+                        training_manifest, training_attempt.sealed_result_uri
+                    )
+                except ArtifactSealError:
+                    self._invariant("autoresearch_training_seal_invalid")
                 training_prefix = (
                     f"bashgym-remote-seal://{source.compute_profile_id}/"
                     f"{training_attempt.attempt_id}/sha256/"

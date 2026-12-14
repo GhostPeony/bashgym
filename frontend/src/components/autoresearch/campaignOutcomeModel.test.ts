@@ -277,3 +277,13 @@ test('keeps ledger-only baseline and candidate comparisons without AutoResearch 
     [0.078125, 0.65625, 0.578125]
   )
 })
+
+test('keeps the ledger candidate while the AutoResearch projection has no recorded outcomes', () => {
+  const detail = outcomeDetail()
+  detail.ledger!.autoresearch!.outcomes = []
+  const model = projectCampaignOutcome(detail)
+  assert.ok(model)
+  assert.equal(model.baselineEvaluationId, 'evaluation-baseline-fixed64-qwen35-run1')
+  assert.equal(model.candidateEvaluationId, 'evaluation-candidate-lora-160-qwen35-run1')
+  assert.equal(model.sameEvaluationSuite, true)
+})

@@ -10,14 +10,12 @@ reference, and continues while the evidence supports another experiment.
 BashGym executes and records those experiments so the loop can be inspected and
 resumed.
 
-![Diagram of the BashGym AutoResearch loop](docs/assets/autoresearch-architecture.png)
+[![Interactive diagram of the BashGym AutoResearch loop](docs/assets/autoresearch-architecture.png)](https://ghostpeony.github.io/bashgym/autoresearch-architecture.html)
 
-The image is a capture of the
-[interactive architecture page](docs/autoresearch-architecture.html), a
-standalone HTML file with no network dependencies. GitHub displays that file as
-source, so open it in a browser from a clone to explore the experiment loop,
-training methods, agent integrations, and baseline-versus-candidate
-comparisons.
+[Open the interactive architecture](https://ghostpeony.github.io/bashgym/autoresearch-architecture.html) to
+explore the experiment loop, training methods, agent integrations, and
+baseline-versus-candidate comparisons. The same standalone page is also
+[included in the repository](docs/autoresearch-architecture.html) for offline use.
 
 ## AutoResearch loop
 
